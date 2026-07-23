@@ -1,0 +1,183 @@
+config-version: 1
+
+general:
+  minimum-tps: 18.5
+  exemption-duration-ms: 3000
+  maximum-movement-sample-ms: 150
+  maximum-movement-tick-multiplier: 3.0
+  action-confidence: 0.86
+  action-violations: 8.0
+  maximum-violations: 20.0
+  maximum-buffer: 12.0
+  confidence-gain-scale: 18.0
+  violation-decay-per-second: 0.22
+  buffer-decay-per-second: 0.16
+  confidence-decay-per-second: 0.012
+  long-term-risk-decay-per-hour: 0.05
+  state-cleanup-interval-ticks: 600
+  reward-buffer: 0.35
+  reward-violations: 0.12
+  reward-confidence: 0.006
+  alert-cooldown-ms: 10000
+  alert-permission: sentinelcore.alerts
+  bypass-permission: sentinelcore.bypass
+  blink-violation-threshold: 3.0
+  blink-gap-ms: 500
+
+enforcement:
+  kick-violations: 0.0
+  ban-violations: 0.0
+  kick-command: 'kick {player} Suspicious activity detected'
+  ban-command: 'ban {player} Repeated cheat detection'
+
+performance:
+  mode: normal
+  adaptive-player-threshold: 500
+  expensive-check-escalation-window-ms: 4000
+  lite:
+    tick-sampling-rate: 3
+    disable-cross-correlation: true
+  normal:
+    tick-sampling-rate: 1
+    disable-cross-correlation: false
+  ultra:
+    tick-sampling-rate: 1
+    disable-cross-correlation: false
+    behavioral-fingerprinting: true
+    ml-feature-logging: false
+    replay-buffer-enabled: true
+
+checks:
+  badpackets:
+    enabled: true
+  timer:
+    enabled: true
+  movement:
+    enabled: true
+    tolerance: 1.16
+    evidence-scale: 2.4
+    baseline-admission-ratio: 1.0
+    safety-margin: 1.5
+    vehicle-safety-multiplier: 1.8
+    elytra-firework-speed: 2.5
+    elytra-safety-multiplier: 1.6
+    riptide-maximum-speed: 3.0
+    velocity-window-ms: 500
+    velocity-minimum: 0.25
+    velocity-boost-factor: 0.5
+    velocity-boost-multiplier: 1.3
+    cancel-confidence: 0.92
+    cancel-violations: 5.0
+    alert-confidence: 0.96
+    alert-violations: 9.0
+    min-consecutive-flags: 3
+    consecutive-window-ms: 1000
+    rubberband-cooldown-ms: 1500
+    environment-exemption-ms: 750
+  vertical-motion:
+    enabled: true
+    maximum-ascent-per-tick: 0.62
+    evidence-scale: 2.5
+  click-pattern:
+    enabled: true
+    minimum-samples: 25
+    maximum-cps: 18.0
+    minimum-variance: 5.5
+    evidence-scale: 1.5
+    long-term-minimum-samples: 160
+    long-term-evidence-scale: 0.8
+  reach:
+    enabled: true
+    base-reach: 3.05
+    latency-compensation-per-ms: 0.0025
+    maximum-compensated-ping-ms: 300
+    evidence-scale: 2.0
+    baseline-admission-margin: 0.0
+  rotation:
+    enabled: true
+    minimum-samples: 40
+    maximum-yaw-delta: 160.0
+    maximum-pitch-delta: 85.0
+    minimum-mean-delta: 0.05
+    maximum-quantization-ratio: 0.85
+    evidence-scale: 1.0
+
+calibration:
+  enabled: true
+  interval-ticks: 36000
+  population-window-size: 4000
+  min-samples: 300
+  min-distinct-players: 8
+  upper-percentile: 99.0
+  lower-percentile: 1.0
+  safety-factor: 1.10
+  max-step-per-cycle: 0.03
+  min-change-threshold: 0.005
+  hard-min-multiplier: 0.70
+  hard-max-multiplier: 1.40
+  min-session-ms: 300000
+  suspicion-lookback-ms: 900000
+  player:
+    min-samples: 200
+    min-multiplier: 0.93
+    max-multiplier: 1.07
+    max-step-per-cycle: 0.015
+  bounds:
+    click-max-cps:
+      min: 0.70
+      max: 1.40
+    click-min-variance:
+      min: 0.70
+      max: 1.40
+    rotation-max-yaw-delta:
+      min: 0.70
+      max: 1.40
+    rotation-max-pitch-delta:
+      min: 0.70
+      max: 1.40
+
+# Settings for ActiveCalibrationManager's isolated-world, packet-UI, AI-scored
+# calibration pipeline (Requirements 1-6). Distinct from the "calibration:"
+# block above, which is the always-on population baseline recalibrator.
+active-calibration:
+  ai:
+    # Disabled by default: calibration runs fully and correctly with no AI scoring
+    # at all if this stays false or no api-key is set.
+    enabled: false
+    api-key: ''
+    endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent'
+  database:
+    # Disabled by default: falls back to local JSON caching under
+    # plugins/SentinelCore/calibrations/db-fallback/ until enabled.
+    enabled: false
+    host: localhost
+    port: 3306
+    name: sentinelcore
+    username: root
+    password: ''
+    use-ssl: false
+    use-mariadb-driver: false
+    pool-size: 8
+
+# Active player calibration results are persisted here after each session.
+# Structure: calibration-results.player-<uuid>:
+#   timestamp: <millis>
+#   completed: true|false
+#   total-samples: <count>
+#   baselines:
+#     ground.mean: <double>
+#     ground.stddev: <double>
+#     ...
+#     combined.ground-horizontal-recommended: <double>
+calibration-results: {}
+
+messages:
+  prefix: '&8[&bSentinel&3Core&8] &7'
+  no-permission: '&cYou do not have permission to do that.'
+  players-only: '&cOnly players can use this command.'
+  player-not-found: '&cThat player is not online.'
+  alerts-enabled: '&aStaff alerts enabled.'
+  alerts-disabled: '&eStaff alerts disabled.'
+  debug-enabled: '&aDebug mode enabled.'
+  debug-disabled: '&eDebug mode disabled.'
+  reloaded: '&aConfiguration and checks reloaded.'

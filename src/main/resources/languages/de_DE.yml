@@ -1,0 +1,24 @@
+language:
+  selected: '&aSprache auf &f{language}&a gesetzt.'
+commands:
+  usage: '&7Verwendung: &f/ac [profile|alerts|debug|reload|check|logs|bypass|language]'
+errors:
+  no-permission: '&cDazu hast du keine Berechtigung.'
+  players-only: '&cDieser Befehl ist nur für Spieler.'
+  player-not-found: '&cDieser Spieler ist nicht online.'
+  unsupported-language: '&cNicht unterstützte Sprache.'
+success:
+  alerts-enabled: '&aTeam-Alerts aktiviert.'
+  alerts-disabled: '&eTeam-Alerts deaktiviert.'
+  debug-enabled: '&aDebug-Modus aktiviert.'
+  debug-disabled: '&eDebug-Modus deaktiviert.'
+  reloaded: '&aKonfiguration und Prüfungen neu geladen.'
+gui:
+  title: '&bSentinel &8| &f{player}'
+  movement: '&bBewegungsprofil'
+  clicks: '&bKlickprofil'
+  combat: '&bKampfprofil'
+alerts:
+  detection: '&c{player} &7hat &b{check} &7nicht bestanden'
+permissions:
+  admin: 'SentinelCore-Administrationszugriff.'

@@ -1,0 +1,217 @@
+package com.skripted.sentinelcore.profile;
+
+import lombok.Getter;
+import org.bukkit.util.Vector;
+
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Main-thread player session state used by checks. Histories are fixed-size
+ * primitive windows so an active player has a stable memory footprint.
+ */
+@Getter
+public final class PlayerProfile {
+    private static final int MOVEMENT_HISTORY_CAPACITY = 120;
+    private static final int CLICK_HISTORY_CAPACITY = 120;
+    private static final int LONG_TERM_CLICK_HISTORY_CAPACITY = 512;
+    private static final int COMBAT_HISTORY_CAPACITY = 120;
+    private static final int ROTATION_HISTORY_CAPACITY = 160;
+    private static final int TIMER_HISTORY_CAPACITY = 40;
+
+    private final UUID uniqueId;
+    private final long sessionStartMillis = System.currentTimeMillis();
+    private final NumericWindow movementRatios = new NumericWindow(MOVEMENT_HISTORY_CAPACITY);
+    private final NumericWindow clickIntervals = new NumericWindow(CLICK_HISTORY_CAPACITY);
+    private final NumericWindow longTermClickIntervals = new NumericWindow(LONG_TERM_CLICK_HISTORY_CAPACITY);
+    private final NumericWindow reachDistances = new NumericWindow(COMBAT_HISTORY_CAPACITY);
+    private final NumericWindow rotationYawDeltas = new NumericWindow(ROTATION_HISTORY_CAPACITY);
+    private final NumericWindow rotationPitchDeltas = new NumericWindow(ROTATION_HISTORY_CAPACITY);
+    private final NumericWindow timerRatios = new NumericWindow(TIMER_HISTORY_CAPACITY);
+    private final Set<String> disabledChecks = new java.util.HashSet<>();
+
+    private boolean alertsEnabled;
+    private boolean debugEnabled;
+    private boolean bypass;
+    private long exemptUntilMillis;
+    private long lastMovementMillis;
+    private long lastClickMillis;
+    private long lastCombatMillis;
+    private long lastSuspiciousMillis;
+    private long lastRubberbandMillis;
+    private long velocityRecordedMillis;
+    private double serverHorizontalVelocity;
+    private double serverVerticalVelocity;
+    private double blinkViolations;
+    private int expensiveSamplingCounter;
+
+    public PlayerProfile(UUID uniqueId) {
+        this.uniqueId = uniqueId;
+    }
+
+    public boolean isExempt() {
+        return System.currentTimeMillis() < this.exemptUntilMillis;
+    }
+
+    public void exemptFor(long durationMillis) {
+        long now = System.currentTimeMillis();
+        this.exemptUntilMillis = Math.max(this.exemptUntilMillis, now + Math.max(0L, durationMillis));
+    }
+
+    public void clearExemption() {
+        this.exemptUntilMillis = 0L;
+    }
+
+    public boolean isCheckDisabled(String checkId) {
+        return checkId != null && this.disabledChecks.contains(checkId.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    public void setCheckDisabled(String checkId, boolean disabled) {
+        if (checkId == null || checkId.isBlank()) {
+            return;
+        }
+        String normalized = checkId.toLowerCase(java.util.Locale.ROOT);
+        if (disabled) {
+            this.disabledChecks.add(normalized);
+        } else {
+            this.disabledChecks.remove(normalized);
+        }
+    }
+
+    public long recordMovement(long now) {
+        long normalizedNow = now > 0L ? now : System.currentTimeMillis();
+        if (this.lastMovementMillis == 0L) {
+            this.lastMovementMillis = normalizedNow;
+            return 50L;
+        }
+
+        long elapsed = Math.max(1L, normalizedNow - this.lastMovementMillis);
+        this.lastMovementMillis = normalizedNow;
+        this.blinkViolations = Math.max(0.0D, this.blinkViolations - elapsed / 1_000.0D);
+        return elapsed;
+    }
+
+    public void recordClick(long now) {
+        long normalizedNow = now > 0L ? now : System.currentTimeMillis();
+        if (this.lastClickMillis != 0L) {
+            long interval = normalizedNow - this.lastClickMillis;
+            if (interval >= 15L && interval <= 2_000L) {
+                this.clickIntervals.add(interval);
+                this.longTermClickIntervals.add(interval);
+            }
+        }
+        this.lastClickMillis = normalizedNow;
+    }
+
+    public void recordCombat(long now) {
+        this.lastCombatMillis = now > 0L ? now : System.currentTimeMillis();
+    }
+
+    public boolean hasRecentCombat(long now, long windowMillis) {
+        if (this.lastCombatMillis == 0L) {
+            return false;
+        }
+        long normalizedNow = now > 0L ? now : System.currentTimeMillis();
+        return normalizedNow - this.lastCombatMillis <= Math.max(0L, windowMillis);
+    }
+
+    public void recordServerVelocity(Vector velocity, long now) {
+        if (velocity == null) {
+            return;
+        }
+
+        this.serverHorizontalVelocity = Math.hypot(velocity.getX(), velocity.getZ());
+        this.serverVerticalVelocity = velocity.getY();
+        this.velocityRecordedMillis = now > 0L ? now : System.currentTimeMillis();
+    }
+
+    public double recentHorizontalVelocity(long now, long windowMillis) {
+        long normalizedNow = now > 0L ? now : System.currentTimeMillis();
+        if (normalizedNow - this.velocityRecordedMillis > Math.max(0L, windowMillis)) {
+            return 0.0D;
+        }
+        return this.serverHorizontalVelocity;
+    }
+
+    public double recentVerticalVelocity(long now, long windowMillis) {
+        long normalizedNow = now > 0L ? now : System.currentTimeMillis();
+        if (normalizedNow - this.velocityRecordedMillis > Math.max(0L, windowMillis)) {
+            return 0.0D;
+        }
+        return this.serverVerticalVelocity;
+    }
+
+    public void markSuspicious(long now, long windowMillis) {
+        this.lastSuspiciousMillis = now > 0L ? now : System.currentTimeMillis();
+    }
+
+    public boolean hasRecentSuspicion(long now, long windowMillis) {
+        if (this.lastSuspiciousMillis == 0L) {
+            return false;
+        }
+        long normalizedNow = now > 0L ? now : System.currentTimeMillis();
+        return normalizedNow - this.lastSuspiciousMillis <= Math.max(0L, windowMillis);
+    }
+
+    public boolean advanceExpensiveSampling(int samplingRate) {
+        int rate = Math.max(1, samplingRate);
+        this.expensiveSamplingCounter = (this.expensiveSamplingCounter + 1) % rate;
+        return this.expensiveSamplingCounter == 0;
+    }
+
+    public void accumulateBlinkViolation(double evidence) {
+        if (Double.isFinite(evidence) && evidence > 0.0D) {
+            this.blinkViolations = Math.min(100.0D, this.blinkViolations + evidence);
+        }
+    }
+
+    public boolean canRubberband(long now, long cooldownMillis) {
+        long normalizedNow = now > 0L ? now : System.currentTimeMillis();
+        return normalizedNow - this.lastRubberbandMillis >= Math.max(0L, cooldownMillis);
+    }
+
+    public void markRubberband(long now) {
+        this.lastRubberbandMillis = now > 0L ? now : System.currentTimeMillis();
+    }
+
+    public double skillScore() {
+        if (this.movementRatios.isEmpty()) {
+            return 0.0D;
+        }
+        double consistency = 1.0D - Math.min(1.0D, this.movementRatios.standardDeviation());
+        return Math.max(0.0D, consistency * 100.0D);
+    }
+
+    public double reactionScore() {
+        if (this.clickIntervals.isEmpty()) {
+            return 0.0D;
+        }
+        double average = this.clickIntervals.average();
+        double variability = this.clickIntervals.standardDeviation();
+        return Math.max(0.0D, Math.min(100.0D, (1_000.0D / Math.max(1.0D, average)) * 10.0D + variability));
+    }
+
+    public void setAlertsEnabled(boolean alertsEnabled) {
+        this.alertsEnabled = alertsEnabled;
+    }
+
+    public void setDebugEnabled(boolean debugEnabled) {
+        this.debugEnabled = debugEnabled;
+    }
+
+    public void setBypass(boolean bypass) {
+        this.bypass = bypass;
+    }
+
+    public void resetTransientState() {
+        this.exemptUntilMillis = 0L;
+        this.lastMovementMillis = 0L;
+        this.lastClickMillis = 0L;
+        this.lastCombatMillis = 0L;
+        this.serverHorizontalVelocity = 0.0D;
+        this.serverVerticalVelocity = 0.0D;
+        this.velocityRecordedMillis = 0L;
+        this.blinkViolations = 0.0D;
+        this.expensiveSamplingCounter = 0;
+    }
+}

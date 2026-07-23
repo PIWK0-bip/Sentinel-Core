@@ -1,0 +1,186 @@
+package com.skripted.sentinelcore.listener;
+
+import com.skripted.sentinelcore.calibration.ActiveCalibrationManager;
+import com.skripted.sentinelcore.check.CheckRegistry;
+import com.skripted.sentinelcore.check.impl.ClickSample;
+import com.skripted.sentinelcore.check.impl.MovementSample;
+import com.skripted.sentinelcore.check.impl.MovementSimulator;
+import com.skripted.sentinelcore.check.impl.ReachSample;
+import com.skripted.sentinelcore.check.impl.RotationSample;
+import com.skripted.sentinelcore.check.impl.TimerSample;
+import com.skripted.sentinelcore.check.impl.VerticalMotionSample;
+import com.skripted.sentinelcore.config.ConfigManager;
+import com.skripted.sentinelcore.profile.PlayerProfile;
+import com.skripted.sentinelcore.profile.ProfileManager;
+import org.bukkit.Location;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
+import org.bukkit.event.player.PlayerAnimationEvent;
+import org.bukkit.event.player.PlayerAnimationType;
+import org.bukkit.event.player.PlayerMoveEvent;
+import org.bukkit.event.player.PlayerVelocityEvent;
+import org.bukkit.util.BoundingBox;
+import org.bukkit.util.Vector;
+
+/**
+ * Converts Bukkit events into compact observations for isolated anti-cheat checks.
+ * Also feeds movement data into the active calibration system when applicable.
+ */
+public final class DetectionListener implements Listener {
+    private final CheckRegistry checkRegistry;
+    private final ProfileManager profileManager;
+    private final ConfigManager configManager;
+    private final ActiveCalibrationManager calibrationManager;
+
+    public DetectionListener(CheckRegistry checkRegistry, ProfileManager profileManager,
+                             ConfigManager configManager, ActiveCalibrationManager calibrationManager) {
+        this.checkRegistry = checkRegistry;
+        this.profileManager = profileManager;
+        this.configManager = configManager;
+        this.calibrationManager = calibrationManager;
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onMove(PlayerMoveEvent event) {
+        if (event.getFrom() == null || event.getTo() == null || !event.getFrom().getWorld().equals(event.getTo().getWorld())) {
+            return;
+        }
+
+        Player player = event.getPlayer();
+        Location from = event.getFrom();
+        Location to = event.getTo();
+        long now = System.currentTimeMillis();
+
+        // ---- calibration feed ----
+        boolean wasOnGround = from.getY() % 1.0D < 0.001D || from.clone().subtract(0, 0.001D, 0).getBlock().getType().isSolid();
+        double deltaX = to.getX() - from.getX();
+        double deltaY = to.getY() - from.getY();
+        double deltaZ = to.getZ() - from.getZ();
+        boolean onSlab = ActiveCalibrationManager.isSlab(player);
+        boolean onStairs = ActiveCalibrationManager.isStairs(player);
+        PlayerProfile profile = this.profileManager.getOrCreate(player.getUniqueId());
+        long elapsedMillis = profile.recordMovement(now);
+        this.calibrationManager.feedMovement(player, deltaX, deltaY, deltaZ, elapsedMillis,
+                player.isOnGround(), wasOnGround, onSlab, onStairs);
+
+        // ---- rotation check ----
+        float yawDelta = normalizedYawDelta(to.getYaw() - from.getYaw());
+        float pitchDelta = to.getPitch() - from.getPitch();
+        this.checkRegistry.dispatch(player, new RotationSample(player.getUniqueId(), now, yawDelta, pitchDelta));
+
+        // ---- vertical motion check ----
+        double verticalDelta = to.getY() - from.getY();
+        if (this.checkRegistry.dispatch(player, new VerticalMotionSample(
+                player.getUniqueId(), now, verticalDelta, elapsedMillis,
+                player.isOnGround(), player.isFlying(), player.isGliding(), player.isInsideVehicle(),
+                player.isInWaterOrRainOrBubbleColumn(), player.isRiptiding()
+        ))) {
+            if (profile.canRubberband(now, this.configManager.movementRubberbandCooldownMillis())) {
+                event.setCancelled(true);
+                profile.markRubberband(now);
+                profile.exemptFor(this.configManager.exemptionDurationMillis());
+            }
+            return;
+        }
+
+        // ---- timer check ----
+        this.checkRegistry.dispatch(player, new TimerSample(player.getUniqueId(), now, elapsedMillis));
+
+        double horizontalDistance = Math.hypot(to.getX() - from.getX(), to.getZ() - from.getZ());
+        if (horizontalDistance <= 1.0E-7D) {
+            return;
+        }
+
+        // ---- horizontal movement envelope check ----
+        double tickMultiplier = Math.min(this.configManager.maximumMovementTickMultiplier(), elapsedMillis / 50.0D);
+        if (elapsedMillis > this.configManager.maximumMovementSampleMillis()) {
+            profile.exemptFor(this.configManager.movementEnvironmentExemptionMillis());
+            return;
+        }
+        double predictedLimit = predictedTravelLimit(player, profile, now) * Math.max(0.1D, tickMultiplier);
+        MovementSample sample = new MovementSample(player.getUniqueId(), now, horizontalDistance, predictedLimit);
+
+        if (this.checkRegistry.dispatch(player, sample)) {
+            if (!profile.canRubberband(now, this.configManager.movementRubberbandCooldownMillis())) {
+                return;
+            }
+            event.setCancelled(true);
+            profile.markRubberband(now);
+            profile.exemptFor(this.configManager.exemptionDurationMillis());
+        }
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onVelocity(PlayerVelocityEvent event) {
+        PlayerProfile profile = this.profileManager.getOrCreate(event.getPlayer().getUniqueId());
+        profile.recordServerVelocity(event.getVelocity(), System.currentTimeMillis());
+        profile.exemptFor(this.configManager.movementEnvironmentExemptionMillis());
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onSwing(PlayerAnimationEvent event) {
+        if (event.getAnimationType() != PlayerAnimationType.ARM_SWING) {
+            return;
+        }
+        Player player = event.getPlayer();
+        PlayerProfile profile = this.profileManager.getOrCreate(player.getUniqueId());
+        if (profile.isExempt() || profile.isBypass()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        profile.recordClick(now);
+        this.checkRegistry.dispatch(player, new ClickSample(player.getUniqueId(), now));
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onDamage(EntityDamageByEntityEvent event) {
+        if (!(event.getDamager() instanceof Player attacker) || event.getCause() != DamageCause.ENTITY_ATTACK
+                || attacker.equals(event.getEntity())) {
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        this.profileManager.getOrCreate(attacker.getUniqueId()).recordCombat(now);
+        Entity target = event.getEntity();
+        Location eye = attacker.getEyeLocation();
+        BoundingBox box = target.getBoundingBox();
+        Vector closestPoint = new Vector(
+                clamp(eye.getX(), box.getMinX(), box.getMaxX()),
+                clamp(eye.getY(), box.getMinY(), box.getMaxY()),
+                clamp(eye.getZ(), box.getMinZ(), box.getMaxZ())
+        );
+        Vector direction = closestPoint.subtract(eye.toVector());
+        double distance = direction.length();
+        boolean obstructed = distance > 0.0D
+                && eye.getWorld().rayTraceBlocks(eye, direction.normalize(), distance) != null;
+        int measuredPing = Math.max(0, attacker.getPing());
+        int compensatedPing = Math.min(measuredPing, this.configManager.maximumCompensatedPingMillis());
+        double allowance = this.configManager.reachBase()
+                + compensatedPing * this.configManager.latencyCompensationPerMillisecond();
+
+        ReachSample sample = new ReachSample(attacker.getUniqueId(), now, distance, allowance, obstructed);
+        if (this.checkRegistry.dispatch(attacker, sample)) {
+            event.setCancelled(true);
+        }
+    }
+
+    private float normalizedYawDelta(float delta) {
+        float normalized = delta % 360.0F;
+        if (normalized <= -180.0F) {
+            return normalized + 360.0F;
+        }
+        return normalized > 180.0F ? normalized - 360.0F : normalized;
+    }
+
+    private double predictedTravelLimit(Player player, PlayerProfile profile, long now) {
+        return MovementSimulator.predictMaxHorizontal(player, profile, this.configManager, now);
+    }
+
+    private static double clamp(double value, double minimum, double maximum) {
+        return Math.max(minimum, Math.min(maximum, value));
+    }
+}
