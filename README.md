@@ -35,8 +35,8 @@ The profile subsystem maintains fixed-size numerical windows used for player-spe
 
 | Component | Requirement |
 | --- | --- |
-| Server | Paper compatible with API 1.21.1 |
-| Java | Java 21 |
+| Server | Paper, Purpur, Spigot, or Bukkit, Minecraft 1.17.x-1.21.x |
+| Java | Java 17+ (Java 21 recommended on 1.20.5+) |
 | Build tool | Maven 3.9+ |
 | External plugins | None |
 
@@ -168,9 +168,10 @@ Production deployments should monitor TPS, GC behavior, and staff alerts when ch
 
 ## Compatibility
 
-- **Paper:** API 1.21.1 target.
-- **Java:** 21.
-- **Minecraft clients:** determined by the Paper server’s supported protocol range.
+- **Server software:** Paper, Purpur, Spigot, and Bukkit.
+- **Minecraft versions:** 1.17.x through 1.21.x, built against `spigot-api` 1.17.1 so newer-only API can't silently slip in and break the older end of the range.
+- **Java:** 17 or newer.
+- **Minecraft clients:** determined by the server's supported protocol range.
 - **Folia:** not currently supported or validated.
 
 ## Screenshots
