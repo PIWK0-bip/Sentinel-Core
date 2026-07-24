@@ -3,10 +3,12 @@ package com.skripted.sentinelcore.listener;
 import com.skripted.sentinelcore.calibration.ActiveCalibrationManager;
 import com.skripted.sentinelcore.check.CheckRegistry;
 import com.skripted.sentinelcore.check.impl.ClickSample;
+import com.skripted.sentinelcore.check.impl.FallImpactSample;
 import com.skripted.sentinelcore.check.impl.MovementSample;
 import com.skripted.sentinelcore.check.impl.MovementSimulator;
 import com.skripted.sentinelcore.check.impl.ReachSample;
 import com.skripted.sentinelcore.check.impl.RotationSample;
+import com.skripted.sentinelcore.check.impl.SurfaceMovementSample;
 import com.skripted.sentinelcore.check.impl.TimerSample;
 import com.skripted.sentinelcore.check.impl.VerticalMotionSample;
 import com.skripted.sentinelcore.config.ConfigManager;
@@ -18,6 +20,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
 import org.bukkit.event.player.PlayerAnimationEvent;
 import org.bukkit.event.player.PlayerAnimationType;
@@ -56,7 +59,7 @@ public final class DetectionListener implements Listener {
         long now = System.currentTimeMillis();
 
         // ---- calibration feed ----
-        boolean wasOnGround = from.getY() % 1.0D < 0.001D || from.clone().subtract(0, 0.001D, 0).getBlock().getType().isSolid();
+        boolean wasOnGround = from.getBlock().getRelative(org.bukkit.block.BlockFace.DOWN).getType().isSolid();
         double deltaX = to.getX() - from.getX();
         double deltaY = to.getY() - from.getY();
         double deltaZ = to.getZ() - from.getZ();
@@ -74,11 +77,12 @@ public final class DetectionListener implements Listener {
 
         // ---- vertical motion check ----
         double verticalDelta = to.getY() - from.getY();
-        if (this.checkRegistry.dispatch(player, new VerticalMotionSample(
+        boolean verticalFlagged = this.checkRegistry.dispatch(player, new VerticalMotionSample(
                 player.getUniqueId(), now, verticalDelta, elapsedMillis,
                 player.isOnGround(), player.isFlying(), player.isGliding(), player.isInsideVehicle(),
                 player.isInWaterOrRainOrBubbleColumn(), player.isRiptiding()
-        ))) {
+        ));
+        if (verticalFlagged && !this.configManager.passiveMode()) {
             if (profile.canRubberband(now, this.configManager.movementRubberbandCooldownMillis())) {
                 event.setCancelled(true);
                 profile.markRubberband(now);
@@ -86,6 +90,23 @@ public final class DetectionListener implements Listener {
             }
             return;
         }
+
+        // ---- fall-height tracking (feeds FallCheck on landing damage) ----
+        if (!player.isOnGround() && !player.isInsideVehicle() && !player.isGliding()
+                && !player.isRiptiding() && !player.isSwimming() && !player.isFlying()
+                && !player.isInWaterOrRainOrBubbleColumn()) {
+            profile.accumulateFall(-verticalDelta);
+        } else {
+            profile.resetFall();
+        }
+
+        // ---- surface interaction checks (step / spider / jesus) ----
+        this.checkRegistry.dispatch(player, new SurfaceMovementSample(
+                player.getUniqueId(), now, elapsedMillis, verticalDelta,
+                isCollidedHorizontally(player), player.isOnGround(), wasOnGround,
+                player.isInWaterOrRainOrBubbleColumn(), touchesClimbable(player),
+                player.isSneaking(), player.isSprinting(), player.isSwimming()
+        ));
 
         // ---- timer check ----
         this.checkRegistry.dispatch(player, new TimerSample(player.getUniqueId(), now, elapsedMillis));
@@ -104,7 +125,7 @@ public final class DetectionListener implements Listener {
         double predictedLimit = predictedTravelLimit(player, profile, now) * Math.max(0.1D, tickMultiplier);
         MovementSample sample = new MovementSample(player.getUniqueId(), now, horizontalDistance, predictedLimit);
 
-        if (this.checkRegistry.dispatch(player, sample)) {
+        if (this.checkRegistry.dispatch(player, sample) && !this.configManager.passiveMode()) {
             if (!profile.canRubberband(now, this.configManager.movementRubberbandCooldownMillis())) {
                 return;
             }
@@ -137,6 +158,24 @@ public final class DetectionListener implements Listener {
     }
 
     @EventHandler(ignoreCancelled = true)
+    public void onFallDamage(EntityDamageEvent event) {
+        if (event.getCause() != DamageCause.FALL || !(event.getEntity() instanceof Player player)) {
+            return;
+        }
+        PlayerProfile profile = this.profileManager.getOrCreate(player.getUniqueId());
+        double trackedDistance = profile.consumeFallDistance();
+        if (trackedDistance <= 0.0D) {
+            return;
+        }
+        this.checkRegistry.dispatch(player, new FallImpactSample(
+                player.getUniqueId(), System.currentTimeMillis(), trackedDistance, event.getDamage(),
+                player.hasPotionEffect(org.bukkit.potion.PotionEffectType.SLOW_FALLING),
+                player.hasPotionEffect(org.bukkit.potion.PotionEffectType.LEVITATION),
+                hasFeatherFalling(player)
+        ));
+    }
+
+    @EventHandler(ignoreCancelled = true)
     public void onDamage(EntityDamageByEntityEvent event) {
         if (!(event.getDamager() instanceof Player attacker) || event.getCause() != DamageCause.ENTITY_ATTACK
                 || attacker.equals(event.getEntity())) {
@@ -163,7 +202,7 @@ public final class DetectionListener implements Listener {
                 + compensatedPing * this.configManager.latencyCompensationPerMillisecond();
 
         ReachSample sample = new ReachSample(attacker.getUniqueId(), now, distance, allowance, obstructed);
-        if (this.checkRegistry.dispatch(attacker, sample)) {
+        if (this.checkRegistry.dispatch(attacker, sample) && !this.configManager.passiveMode()) {
             event.setCancelled(true);
         }
     }
@@ -180,7 +219,47 @@ public final class DetectionListener implements Listener {
         return MovementSimulator.predictMaxHorizontal(player, profile, this.configManager, now);
     }
 
+    /** True when the player's worn boots carry Feather Falling, which substantially reduces fall damage. */
+    private static boolean hasFeatherFalling(Player player) {
+        org.bukkit.inventory.ItemStack boots = player.getInventory().getBoots();
+        return boots != null && boots.getEnchantments().keySet().stream()
+                .anyMatch(enchant -> enchant.getKey().getKey().equalsIgnoreCase("feather_falling"));
+    }
+
     private static double clamp(double value, double minimum, double maximum) {
         return Math.max(minimum, Math.min(maximum, value));
+    }
+
+    /**
+     * Approximates a horizontal-collision flag without NMS by probing the four
+     * cardinal blocks at the player's body and head height for solid, non-passable
+     * geometry immediately adjacent to their bounding box.
+     */
+    private static boolean isCollidedHorizontally(Player player) {
+        BoundingBox box = player.getBoundingBox();
+        double[] xs = {box.getMinX() - 0.05D, box.getMaxX() + 0.05D};
+        double[] zs = {box.getMinZ() - 0.05D, box.getMaxZ() + 0.05D};
+        double midY = box.getMinY() + (box.getMaxY() - box.getMinY()) * 0.5D;
+        org.bukkit.World world = player.getWorld();
+        for (double x : xs) {
+            for (double z : zs) {
+                org.bukkit.block.Block block = world.getBlockAt(
+                        (int) Math.floor(x), (int) Math.floor(midY), (int) Math.floor(z));
+                if (block.getType().isSolid() && !block.isPassable()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** True when the player currently occupies a block that vanilla treats as climbable. */
+    private static boolean touchesClimbable(Player player) {
+        org.bukkit.Material type = player.getLocation().getBlock().getType();
+        String name = type.name();
+        return name.equals("LADDER") || name.equals("VINE") || name.equals("SCAFFOLDING")
+                || name.equals("TWISTING_VINES") || name.equals("TWISTING_VINES_PLANT")
+                || name.equals("WEEPING_VINES") || name.equals("WEEPING_VINES_PLANT")
+                || name.equals("CAVE_VINES") || name.equals("CAVE_VINES_PLANT");
     }
 }

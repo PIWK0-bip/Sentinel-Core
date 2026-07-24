@@ -9,6 +9,7 @@ import com.skripted.sentinelcore.calibration.world.CalibrationWorldHandler;
 import com.skripted.sentinelcore.profile.PlayerProfile;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
@@ -19,6 +20,9 @@ import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.scheduler.BukkitRunnable;
+import net.kyori.adventure.bossbar.BossBar;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -52,6 +56,7 @@ import java.util.logging.Logger;
 public final class ActiveCalibrationManager implements QuarantineListener.CalibrationMembership {
 
     private static final int MAX_CALIBRATION_TICKS = 72_000;        // 1 hour, per Requirement 4/5
+    private static final long CALIBRATION_DURATION_MILLIS = MAX_CALIBRATION_TICKS * 50L; // 1 hour, same ceiling in wall-clock time
     private static final int CHECK_INTERVAL_TICKS = 40;             // normal completion-checker cadence
     private static final int CHUNK_WAIT_TIGHT_INTERVAL_TICKS = 15;  // "scale down to 15 ticks" while waiting on chunks
     private static final long INIT_FREEZE_MILLIS = 60_000L;         // strict 1-minute init phase
@@ -72,6 +77,7 @@ public final class ActiveCalibrationManager implements QuarantineListener.Calibr
 
     private final Map<UUID, CalibrationSession> activeSessions = new ConcurrentHashMap<>();
     private final Map<UUID, CalibrationRuntime> runtimes = new ConcurrentHashMap<>();
+    private final Map<UUID, BossBar> bossBars = new ConcurrentHashMap<>();
     private final Set<UUID> bypassedPlayers = ConcurrentHashMap.newKeySet();
     /** Players whose *next* gamemode change was triggered by the plugin itself, not the player - see {@link #setGameModeInternally}. */
     private final Set<UUID> internalGameModeChanges = ConcurrentHashMap.newKeySet();
@@ -120,7 +126,10 @@ public final class ActiveCalibrationManager implements QuarantineListener.Calibr
 
             CalibrationRuntime runtime = new CalibrationRuntime(targetId, adminName);
             runtime.phase = Phase.PROVISIONING_WORLD;
+            runtime.startedAtMillis = System.currentTimeMillis();
             this.runtimes.put(targetId, runtime);
+
+            showBossBarToServer(targetId, player.getName());
 
             PlayerProfile profile = this.plugin.getProfileManager().getOrCreate(targetId);
             profile.setBypass(true);
@@ -245,6 +254,7 @@ public final class ActiveCalibrationManager implements QuarantineListener.Calibr
     public void cancelCalibration(UUID playerId, String reason) {
         this.activeSessions.remove(playerId);
         this.bypassedPlayers.remove(playerId);
+        this.hideBossBar(playerId);
         removeBypass(playerId);
         Player quarantined = Bukkit.getPlayer(playerId);
         if (quarantined != null) {
@@ -261,7 +271,7 @@ public final class ActiveCalibrationManager implements QuarantineListener.Calibr
         this.auditLog.record("CALIBRATION CANCEL " + playerId + ": " + reason);
         if (runtime != null) {
             this.databaseManager.finishCalibrationRecord(runtime.dbCalibrationId, -1.0D);
-            this.worldHandler.teardownWorld(playerId);
+            this.worldHandler.releaseCalibrationArea(playerId);
         }
     }
 
@@ -273,7 +283,8 @@ public final class ActiveCalibrationManager implements QuarantineListener.Calibr
             // covers targets still stuck in PROVISIONING_WORLD/INITIALIZING with no session yet
             if (!this.activeSessions.containsKey(id)) {
                 this.runtimes.remove(id);
-                this.worldHandler.teardownWorld(id);
+                this.hideBossBar(id);
+                this.worldHandler.releaseCalibrationArea(id);
             }
         }
         this.aiHttpClient.shutdown();
@@ -283,10 +294,11 @@ public final class ActiveCalibrationManager implements QuarantineListener.Calibr
     public void removePlayer(UUID playerId) {
         this.activeSessions.remove(playerId);
         this.bypassedPlayers.remove(playerId);
+        this.hideBossBar(playerId);
         CalibrationRuntime runtime = this.runtimes.remove(playerId);
         if (runtime != null) {
             // Player disconnected mid-calibration: don't leave their void world orphaned.
-            this.worldHandler.teardownWorld(playerId);
+            this.worldHandler.releaseCalibrationArea(playerId);
             this.databaseManager.finishCalibrationRecord(runtime.dbCalibrationId, -1.0D);
         }
     }
@@ -294,15 +306,16 @@ public final class ActiveCalibrationManager implements QuarantineListener.Calibr
     // ---- isolated world / state machine ----
 
     private void provisionWorld(Player player, CalibrationRuntime runtime) {
-        this.worldHandler.createIsolatedWorld(player.getUniqueId()).whenComplete((world, error) -> {
+        this.worldHandler.assignCalibrationArea(player.getUniqueId()).whenComplete((spawnLocation, error) -> {
             if (error != null) {
-                this.logger.log(Level.SEVERE, "Failed to provision calibration world for " + player.getName(), error);
+                this.logger.log(Level.SEVERE, "Failed to assign calibration area for " + player.getName(), error);
                 Bukkit.getScheduler().runTask(this.plugin, () ->
-                        cancelCalibration(player.getUniqueId(), "failed to create isolated world"));
+                        cancelCalibration(player.getUniqueId(), "failed to assign calibration area"));
                 return;
             }
 
-            runtime.world = world;
+            runtime.world = spawnLocation.getWorld();
+            runtime.spawnLocation = spawnLocation;
             runtime.phase = Phase.INITIALIZING;
             runtime.freezeUntilMillis = System.currentTimeMillis() + INIT_FREEZE_MILLIS;
 
@@ -311,25 +324,26 @@ public final class ActiveCalibrationManager implements QuarantineListener.Calibr
                     cancelCalibration(player.getUniqueId(), "player disconnected during world setup");
                     return;
                 }
-                player.teleport(world.getSpawnLocation());
+                player.teleport(spawnLocation);
                 setGameModeInternally(player, GameMode.ADVENTURE);
                 freeze(player);
                 this.hotbarUI.start(player);
                 telemetry("§f" + player.getName() + " §7teleported to calibration world, freeze phase started");
             });
 
-            awaitChunkThenActivate(player, runtime, world);
+            awaitChunkThenActivate(player, runtime, spawnLocation);
         });
     }
 
     /**
-     * Waits for the spawn chunk to finish loading. If it isn't ready yet,
+     * Waits for the assigned slot's chunk to finish loading. If it isn't ready yet,
      * this dynamically re-polls at a tighter {@link #CHUNK_WAIT_TIGHT_INTERVAL_TICKS}
      * cadence and extends the freeze window by another 60 seconds so the
      * player is never released into a half-loaded world.
      */
-    private void awaitChunkThenActivate(Player player, CalibrationRuntime runtime, World world) {
-        this.worldHandler.awaitSpawnChunkReady(world).whenComplete((ignored, error) -> {
+    private void awaitChunkThenActivate(Player player, CalibrationRuntime runtime, Location spawnLocation) {
+        World world = spawnLocation.getWorld();
+        world.getChunkAtAsync(spawnLocation).whenComplete((chunk, error) -> {
             if (error != null) {
                 this.logger.log(Level.WARNING, "Chunk load wait failed for " + player.getName(), error);
             }
@@ -346,9 +360,9 @@ public final class ActiveCalibrationManager implements QuarantineListener.Calibr
                     return;
                 }
 
-                boolean chunkLoaded = runtime.world != null
-                        && runtime.world.isChunkLoaded(runtime.world.getSpawnLocation().getBlockX() >> 4,
-                        runtime.world.getSpawnLocation().getBlockZ() >> 4);
+                boolean chunkLoaded = runtime.world != null && runtime.spawnLocation != null
+                        && runtime.world.isChunkLoaded(runtime.spawnLocation.getBlockX() >> 4,
+                        runtime.spawnLocation.getBlockZ() >> 4);
 
                 if (!chunkLoaded) {
                     // Not ready: scale the recheck interval down to 15 ticks and extend the freeze.
@@ -390,6 +404,62 @@ public final class ActiveCalibrationManager implements QuarantineListener.Calibr
         player.setWalkSpeed(0.2F);
         player.setFlySpeed(0.1F);
         player.setInvulnerable(false);
+    }
+
+    // ---- server-wide "calibration ends in..." bossbar ----
+
+    private void showBossBarToServer(UUID playerId, String targetName) {
+        BossBar bar = BossBar.bossBar(
+                bossBarTitle(targetName, CALIBRATION_DURATION_MILLIS),
+                1.0f,
+                BossBar.Color.YELLOW,
+                BossBar.Overlay.NOTCHED_10);
+        this.bossBars.put(playerId, bar);
+        for (Player online : Bukkit.getOnlinePlayers()) {
+            online.showBossBar(bar);
+        }
+    }
+
+    /** Refreshes title/progress for every active bossbar and picks up any player who joined mid-session. */
+    private void refreshBossBars() {
+        for (Map.Entry<UUID, BossBar> entry : this.bossBars.entrySet()) {
+            CalibrationRuntime runtime = this.runtimes.get(entry.getKey());
+            if (runtime == null) {
+                continue;
+            }
+            BossBar bar = entry.getValue();
+            long elapsed = System.currentTimeMillis() - runtime.startedAtMillis;
+            long remaining = Math.max(0L, CALIBRATION_DURATION_MILLIS - elapsed);
+            float progress = (float) Math.max(0.0D, Math.min(1.0D, remaining / (double) CALIBRATION_DURATION_MILLIS));
+
+            Player target = Bukkit.getPlayer(entry.getKey());
+            String name = target != null ? target.getName() : "player";
+            bar.name(bossBarTitle(name, remaining));
+            bar.progress(progress);
+
+            for (Player online : Bukkit.getOnlinePlayers()) {
+                online.showBossBar(bar);
+            }
+        }
+    }
+
+    private Component bossBarTitle(String targetName, long remainingMillis) {
+        long totalSeconds = remainingMillis / 1000L;
+        long minutes = totalSeconds / 60L;
+        long seconds = totalSeconds % 60L;
+        String legacy = String.format("§8[§bSentinel§3Core§8] §7Calibrating §f%s §7- ends in §e%02d:%02d",
+                targetName, minutes, seconds);
+        return LegacyComponentSerializer.legacySection().deserialize(legacy);
+    }
+
+    private void hideBossBar(UUID playerId) {
+        BossBar bar = this.bossBars.remove(playerId);
+        if (bar == null) {
+            return;
+        }
+        for (Player online : Bukkit.getOnlinePlayers()) {
+            online.hideBossBar(bar);
+        }
     }
 
     // ---- finalization ----
@@ -462,6 +532,7 @@ public final class ActiveCalibrationManager implements QuarantineListener.Calibr
 
     private void teardownAndRelease(UUID playerId, double aiConfidence) {
         CalibrationRuntime runtime = this.runtimes.remove(playerId);
+        this.hideBossBar(playerId);
         this.heuristicEngine.discard(playerId);
 
         if (runtime != null) {
@@ -475,9 +546,9 @@ public final class ActiveCalibrationManager implements QuarantineListener.Calibr
             teleportToMainSpawn(player);
         }
 
-        this.worldHandler.teardownWorld(playerId).whenComplete((ignored, error) -> {
+        this.worldHandler.releaseCalibrationArea(playerId).whenComplete((ignored, error) -> {
             if (error == null) {
-                telemetry("§f" + playerId + " §7void world torn down and deleted from disk");
+                telemetry("§f" + playerId + " §7calibration slot released");
             }
         });
     }
@@ -584,6 +655,8 @@ public final class ActiveCalibrationManager implements QuarantineListener.Calibr
 
             @Override
             public void run() {
+                refreshBossBars();
+
                 for (UUID id : List.copyOf(activeSessions.keySet())) {
                     CalibrationSession session = activeSessions.get(id);
                     if (session == null) {
@@ -634,7 +707,9 @@ public final class ActiveCalibrationManager implements QuarantineListener.Calibr
         final String adminName;
         volatile Phase phase = Phase.PROVISIONING_WORLD;
         volatile World world;
+        volatile Location spawnLocation;
         volatile long freezeUntilMillis;
+        volatile long startedAtMillis;
         volatile int dbCalibrationId = -1;
 
         CalibrationRuntime(UUID playerId, String adminName) {

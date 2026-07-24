@@ -46,6 +46,16 @@ public final class CalibrationSession {
     private static final double SLAB_VERTICAL_WINDOW = 0.015D;
     private static final double SLAB_VERTICAL_TARGET = 0.5D;
 
+    /**
+     * Minimum wall-clock collection time before a session may be finalized, regardless
+     * of how quickly the sample-count thresholds are satisfied. Calibration baselines
+     * derived from only a few seconds of movement (the old behavior, driven purely by
+     * {@code MIN_TOTAL_SAMPLES}) do not capture enough behavioral variety — lag spikes,
+     * varied terrain, combat, water — and produced thresholds that were too tight for
+     * normal play, which is what caused the false-positive "prediction error" flags.
+     */
+    private static final long MINIMUM_COLLECTION_MILLIS = 60L * 60L * 1000L; // 1 hour
+
     private final UUID playerId;
     private final long startedAt;
     private final EnumMap<MovementClass, List<Double>> horizontalSamples;
@@ -107,11 +117,14 @@ public final class CalibrationSession {
     }
 
     /**
-     * Returns {@code true} once a minimum number of total and per-class
-     * samples have been collected so that statistically meaningful baselines
-     * can be derived.
+     * Returns {@code true} once a full hour of collection has elapsed AND a minimum
+     * number of total and per-class samples have been gathered, so that statistically
+     * meaningful baselines can be derived from a representative slice of play.
      */
     public boolean isComplete() {
+        if (System.currentTimeMillis() - this.startedAt < MINIMUM_COLLECTION_MILLIS) {
+            return false;
+        }
         if (this.totalSamples < MIN_TOTAL_SAMPLES) {
             return false;
         }

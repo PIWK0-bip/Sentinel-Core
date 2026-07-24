@@ -6,7 +6,7 @@
 
     <groupId>com.piwk0bip</groupId>
     <artifactId>sentinel-core</artifactId>
-    <version>1.1.0</version>
+    <version>1.1.1</version>
     <name>SentinelCore</name>
     <description>Adaptive confidence-based anti-cheat foundation for Paper servers.</description>
     <url>https://github.com/PIWK0-bip/sentinel-core</url>

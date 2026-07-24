@@ -8,207 +8,183 @@ import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.WorldCreator;
 import org.bukkit.WorldType;
-import org.bukkit.entity.Player;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.Comparator;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
 /**
- * Owns the full lifecycle of a single-use, freshly generated world used to
- * isolate a player during {@code ActiveCalibrationManager} calibration.
- * Generation is completely standard - the vanilla overworld generator, real
- * terrain, biomes and structures - so calibration happens in an environment
- * that behaves exactly like a normal survival world.
+ * Owns a single, persistent, standard-generation calibration world that is
+ * created ONCE and reused for every calibration session, instead of
+ * generating (and later deleting) a brand-new world per session.
  *
- * <p><b>Honest note on "asynchronous" world generation:</b> Bukkit's public
- * API mutates the server's live world registry inside {@link Bukkit#createWorld}
- * and {@link Bukkit#unloadWorld}, which is only safe on the primary thread.
- * There is no supported way to build a {@link World} object off-thread. What
- * this class actually offloads to async threads &mdash; the parts that really
- * do cost time &mdash; is: pre-flight disk cleanup of any stale folder from a
- * previous crash, waiting for spawn chunks to finish loading, and the full
- * recursive folder deletion during teardown. Because real terrain generation
- * is not free, the main-thread {@code createWorld} hop can cost a noticeable
- * chunk of a tick the first time a session spins up; this is expected and
- * unavoidable when using the standard generator.</p>
+ * <p>This is a deliberate performance choice for low-spec servers: real
+ * vanilla world generation is not free, and doing it fresh for every single
+ * session - then throwing the result away a minute later - was the actual
+ * cost that showed up as watchdog timeouts on cheap hardware. Since
+ * calibration subjects are locked in {@code GameMode.ADVENTURE} for the
+ * entire session (see {@code ActiveCalibrationManager}), which already
+ * prevents block breaking/placing by default, reusing the same world is
+ * safe: nothing about it changes between sessions.</p>
+ *
+ * <p>Concurrent sessions are kept from visually colliding by handing out one
+ * of a small number of fixed, widely-spaced "slots" within that one world.
+ * The very first time a given slot is used its local chunks are generated
+ * (a real, one-time cost); every later claim of that same slot is
+ * effectively instant, since the chunks already exist on disk.</p>
  */
 public final class CalibrationWorldHandler {
 
-    private static final String WORLD_PREFIX = "sentinel_calibration_";
+    private static final String WORLD_NAME = "sentinel_calibration_world";
 
     /**
-     * Fixed, known-good seed for every calibration world. Vanilla spawn placement
-     * (which every {@code Environment.NORMAL} world creation runs synchronously,
-     * with no way to skip it via the Bukkit API) searches outward from the origin
-     * for suitable land, and on a bad random seed that search can expand across
-     * hundreds of chunks and block the main thread for tens of seconds - which is
-     * exactly what happened when the seed was left random per session. Pinning a
-     * seed with fast, reliable land at spawn makes that search effectively instant
-     * every time, with no change to how terrain/biomes/structures actually look.
+     * Fixed, known-good seed. Vanilla spawn placement (which every
+     * {@code Environment.NORMAL} world creation runs synchronously, with no
+     * way to skip it via the Bukkit API) searches outward from the origin for
+     * suitable land, and on a bad random seed that search can expand across
+     * hundreds of chunks and block the main thread for tens of seconds.
+     * Pinning a seed with fast, reliable land at spawn makes that search
+     * effectively instant, with no change to how terrain/biomes/structures
+     * actually look. This only matters once now, since the world is only
+     * ever created a single time.
      */
     private static final long CALIBRATION_WORLD_SEED = 8_534_212_190_123L;
 
+    /** How many calibration sessions can run at once without sharing a slot. */
+    private static final int SLOT_COUNT = 4;
+
+    /** Distance in blocks between slots - far enough that players in different slots never see each other. */
+    private static final int SLOT_SPACING = 4_000;
+
     private final SentinelCorePlugin plugin;
+    private final Deque<Integer> freeSlots = new ArrayDeque<>();
+    private final Map<UUID, Integer> occupiedSlots = new ConcurrentHashMap<>();
+
+    private volatile CompletableFuture<World> worldReady;
 
     public CalibrationWorldHandler(SentinelCorePlugin plugin) {
         this.plugin = plugin;
-    }
-
-    /** Deterministic, collision-free world name for a given calibration session. */
-    public String worldNameFor(UUID sessionId) {
-        return WORLD_PREFIX + sessionId;
+        for (int i = 0; i < SLOT_COUNT; i++) {
+            this.freeSlots.addLast(i);
+        }
     }
 
     /**
-     * Asynchronously prepares and creates the isolated calibration world using
-     * standard vanilla world generation.
+     * Claims a free slot in the shared calibration world and resolves to the
+     * per-session spawn {@link Location} once that slot's local chunk has
+     * finished loading/generating.
      *
-     * @param sessionId unique id of the calibration session (used as the world name)
-     * @return a future completed with the created {@link World} on the primary thread
+     * @param sessionId unique id of the calibration session
+     * @return a future completed with the session's spawn location on the primary thread
      */
-    public CompletableFuture<World> createIsolatedWorld(UUID sessionId) {
-        String worldName = worldNameFor(sessionId);
-        CompletableFuture<World> future = new CompletableFuture<>();
+    public CompletableFuture<Location> assignCalibrationArea(UUID sessionId) {
+        CompletableFuture<Location> result = new CompletableFuture<>();
 
-        // Step 1 (async): clean up any stale folder from a prior crash/teardown failure.
-        CompletableFuture.runAsync(() -> deleteRecursively(worldFolder(worldName)))
-                .whenComplete((ignored, error) -> {
-                    if (error != null) {
-                        this.plugin.getLogger().log(Level.WARNING,
-                                "Pre-flight cleanup failed for calibration world " + worldName, error);
-                    }
+        getOrCreateWorld().whenComplete((world, error) -> {
+            if (error != null) {
+                result.completeExceptionally(error);
+                return;
+            }
 
-                    // Step 2 (main thread, required by the Bukkit API): actually register the world.
-                    Bukkit.getScheduler().runTask(this.plugin, () -> {
-                        try {
-                            World world = new WorldCreator(worldName)
-                                    .type(WorldType.NORMAL)
-                                    .environment(World.Environment.NORMAL)
-                                    .seed(CALIBRATION_WORLD_SEED)
-                                    .generateStructures(true)
-                                    .keepSpawnLoaded(TriState.FALSE)
-                                    .createWorld();
+            Bukkit.getScheduler().runTask(this.plugin, () -> {
+                Integer slot;
+                synchronized (this.freeSlots) {
+                    slot = this.freeSlots.pollFirst();
+                }
+                if (slot == null) {
+                    result.completeExceptionally(new IllegalStateException(
+                            "No free calibration slot available (" + SLOT_COUNT + " in use) - try again shortly."));
+                    return;
+                }
+                this.occupiedSlots.put(sessionId, slot);
 
-                            if (world == null) {
-                                future.completeExceptionally(new IllegalStateException("createWorld returned null"));
-                                return;
-                            }
+                int x = slot * SLOT_SPACING;
+                int z = 0;
 
-                            world.setAutoSave(false);
-                            world.setDifficulty(Difficulty.PEACEFUL);
-                            world.setPVP(false);
-                            world.setSpawnFlags(false, false);
-                            world.setTime(6000L);
-                            world.setGameRule(org.bukkit.GameRule.DO_DAYLIGHT_CYCLE, false);
-                            world.setGameRule(org.bukkit.GameRule.DO_WEATHER_CYCLE, false);
-                            world.setGameRule(org.bukkit.GameRule.DO_MOB_SPAWNING, false);
-                            world.getWorldBorder().setCenter(0.5D, 0.5D);
-                            world.getWorldBorder().setSize(64.0D);
-
-                            future.complete(world);
-                        } catch (Exception e) {
-                            future.completeExceptionally(e);
-                        }
-                    });
-                });
-
-        return future;
-    }
-
-    /**
-     * Waits (asynchronously, from the caller's perspective) for the world's
-     * spawn chunk to be fully loaded before teleporting a player in.
-     * Callers implement the "dynamically scale the check interval down to
-     * 15 ticks" behavior around this future by polling at a tighter interval
-     * while it is pending &mdash; see {@code ActiveCalibrationManager}.
-     */
-    public CompletableFuture<Void> awaitSpawnChunkReady(World world) {
-        Location spawn = world.getSpawnLocation();
-        CompletableFuture<Void> future = new CompletableFuture<>();
-        world.getChunkAtAsync(spawn).thenAccept(chunk -> future.complete(null))
-                .exceptionally(t -> {
-                    future.completeExceptionally(t);
+                world.getChunkAtAsync(x >> 4, z >> 4).thenAccept(chunk -> Bukkit.getScheduler().runTask(this.plugin, () -> {
+                    int y = world.getHighestBlockYAt(x, z) + 1;
+                    result.complete(new Location(world, x + 0.5D, y, z + 0.5D));
+                })).exceptionally(t -> {
+                    result.completeExceptionally(t);
                     return null;
                 });
-        return future;
+            });
+        });
+
+        return result;
     }
 
-    /**
-     * Graceful teardown: teleport the player out first (caller's
-     * responsibility, done before invoking this), unload the world without
-     * saving, then delete its folder from disk entirely using non-blocking
-     * NIO I/O off the main thread.
-     */
-    public CompletableFuture<Void> teardownWorld(UUID sessionId) {
-        String worldName = worldNameFor(sessionId);
-        World world = Bukkit.getWorld(worldName);
-        CompletableFuture<Void> future = new CompletableFuture<>();
+    /** Lazily creates the single persistent calibration world, exactly once, no matter how many callers ask concurrently. */
+    private synchronized CompletableFuture<World> getOrCreateWorld() {
+        if (this.worldReady != null) {
+            return this.worldReady;
+        }
 
-        Runnable deleteFromDisk = () -> CompletableFuture.runAsync(() -> deleteRecursively(worldFolder(worldName)))
-                .whenComplete((ignored, error) -> {
-                    if (error != null) {
-                        this.plugin.getLogger().log(Level.WARNING,
-                                "Failed to delete calibration world folder " + worldName, error);
-                        future.completeExceptionally(error);
-                    } else {
-                        this.plugin.getLogger().info("Calibration world " + worldName + " deleted from disk.");
-                        future.complete(null);
-                    }
-                });
+        CompletableFuture<World> future = new CompletableFuture<>();
+        this.worldReady = future;
 
-        if (world == null) {
-            // Nothing loaded (e.g. plugin restarted mid-session) - just try to delete the folder.
-            deleteFromDisk.run();
+        World existing = Bukkit.getWorld(WORLD_NAME);
+        if (existing != null) {
+            future.complete(existing);
             return future;
         }
 
-        // Ensure zero players remain (belt-and-braces; ActiveCalibrationManager already
-        // teleports the target out before calling this).
         Bukkit.getScheduler().runTask(this.plugin, () -> {
-            for (Player stray : world.getPlayers()) {
-                stray.teleport(Bukkit.getWorlds().get(0).getSpawnLocation());
+            try {
+                World world = new WorldCreator(WORLD_NAME)
+                        .type(WorldType.NORMAL)
+                        .environment(World.Environment.NORMAL)
+                        .seed(CALIBRATION_WORLD_SEED)
+                        .generateStructures(true)
+                        .keepSpawnLoaded(TriState.FALSE)
+                        .createWorld();
+
+                if (world == null) {
+                    future.completeExceptionally(new IllegalStateException("createWorld returned null"));
+                    return;
+                }
+
+                world.setAutoSave(false);
+                world.setDifficulty(Difficulty.PEACEFUL);
+                world.setPVP(false);
+                world.setSpawnFlags(false, false);
+                world.setTime(6000L);
+                world.setGameRule(org.bukkit.GameRule.DO_DAYLIGHT_CYCLE, false);
+                world.setGameRule(org.bukkit.GameRule.DO_WEATHER_CYCLE, false);
+                world.setGameRule(org.bukkit.GameRule.DO_MOB_SPAWNING, false);
+
+                // Cheap-server friendly: this world never needs to render/simulate far -
+                // sessions only ever need the small area right around their slot.
+                world.setViewDistance(4);
+                world.setSimulationDistance(4);
+
+                this.plugin.getLogger().info("Created persistent calibration world (one-time cost; "
+                        + "reused for every future session).");
+                future.complete(world);
+            } catch (Exception e) {
+                future.completeExceptionally(e);
             }
-            boolean unloaded = Bukkit.unloadWorld(world, false); // false = do not save chunks
-            if (!unloaded) {
-                this.plugin.getLogger().warning("Bukkit refused to unload calibration world " + worldName
-                        + " (still has entities/players?). Retrying next tick.");
-                Bukkit.getScheduler().runTaskLater(this.plugin, () -> {
-                    Bukkit.unloadWorld(world, false);
-                    deleteFromDisk.run();
-                }, 20L);
-                return;
-            }
-            deleteFromDisk.run();
         });
 
         return future;
     }
 
-    private Path worldFolder(String worldName) {
-        return this.plugin.getServer().getWorldContainer().toPath().resolve(worldName);
-    }
-
-    /** Recursively deletes a directory tree. Safe to call on a folder that doesn't exist. */
-    private void deleteRecursively(Path root) {
-        if (!Files.exists(root)) {
-            return;
+    /**
+     * Releases a session's slot back to the pool. The world itself is never
+     * unloaded or deleted - only the claim on that slot is freed so a future
+     * session can reuse it (instantly, since its chunks already exist on disk).
+     */
+    public CompletableFuture<Void> releaseCalibrationArea(UUID sessionId) {
+        Integer slot = this.occupiedSlots.remove(sessionId);
+        if (slot != null) {
+            synchronized (this.freeSlots) {
+                this.freeSlots.addLast(slot);
+            }
         }
-        try (var stream = Files.walk(root)) {
-            stream.sorted(Comparator.reverseOrder()).forEach(path -> {
-                try {
-                    Files.deleteIfExists(path);
-                } catch (IOException e) {
-                    throw new UncheckedIOException(e);
-                }
-            });
-        } catch (IOException | UncheckedIOException e) {
-            this.plugin.getLogger().log(Level.WARNING, "Error while deleting " + root, e);
-        }
+        return CompletableFuture.completedFuture(null);
     }
 }

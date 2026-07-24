@@ -107,12 +107,13 @@ public final class AntiCheatCommand implements CommandExecutor, TabCompleter {
             return true;
         }
         if (!this.plugin.getLanguageManager().setLanguage(player.getUniqueId(), arguments[1])) {
+            String available = String.join(", ", this.plugin.getLanguageManager().supportedLanguages().stream().sorted().toList());
             player.sendMessage(this.plugin.getConfigManager().prefix()
-                    + "§cUnsupported language. Available: §fen_US, pl_PL, es_ES, de_DE, fr_FR, pt_BR, ru_RU, it_IT, tr_TR, zh_CN, ja_JP, ko_KR, ar_SA");
+                    + "§cUnsupported language. Available: §f" + available);
             return true;
         }
         player.sendMessage(this.plugin.getConfigManager().prefix()
-                + this.plugin.getLanguageManager().message(player, "language-selected", "&aLanguage set to &f{language}&a.",
+                + this.plugin.getLanguageManager().message(player, "language.selected", "&aLanguage set to &f{language}&a.",
                         java.util.Map.of("language", arguments[1])));
         return true;
     }

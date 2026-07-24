@@ -27,6 +27,22 @@ public final class ConfigManager {
     private FileConfiguration configuration;
     private boolean configurationDirty;
 
+    // ---- cached hot-path values ----
+    // These specific values are read on EVERY player movement and EVERY player attack,
+    // for every online player - i.e. many times per second across the whole server.
+    // YamlConfiguration.get*(String) re-walks a dotted path through nested maps on every
+    // single call, so re-parsing these from scratch that often was a real, avoidable cost
+    // on low-spec servers. They're computed once here and refreshed only when the config
+    // actually reloads, instead of on every event.
+    private long cachedExemptionDurationMillis;
+    private long cachedMaximumMovementSampleMillis;
+    private double cachedMaximumMovementTickMultiplier;
+    private long cachedMovementRubberbandCooldownMillis;
+    private long cachedMovementEnvironmentExemptionMillis;
+    private double cachedReachBase;
+    private double cachedLatencyCompensationPerMillisecond;
+    private int cachedMaximumCompensatedPingMillis;
+
     public ConfigManager(JavaPlugin plugin) {
         this.plugin = plugin;
     }
@@ -39,6 +55,19 @@ public final class ConfigManager {
         this.configuration = this.plugin.getConfig();
         migrateDefaults();
         validateConfiguration();
+        cacheHotPathValues();
+    }
+
+    /** Refreshes the small set of cached hot-path fields - see the field comment above. */
+    private void cacheHotPathValues() {
+        this.cachedExemptionDurationMillis = this.configuration.getLong("general.exemption-duration-ms", 3000L);
+        this.cachedMaximumMovementSampleMillis = this.configuration.getLong("general.maximum-movement-sample-ms", 150L);
+        this.cachedMaximumMovementTickMultiplier = this.configuration.getDouble("general.maximum-movement-tick-multiplier", 3.0D);
+        this.cachedMovementRubberbandCooldownMillis = this.configuration.getLong("checks.movement.rubberband-cooldown-ms", 1_500L);
+        this.cachedMovementEnvironmentExemptionMillis = this.configuration.getLong("checks.movement.environment-exemption-ms", 750L);
+        this.cachedReachBase = this.configuration.getDouble("checks.reach.base-reach", 3.05D);
+        this.cachedLatencyCompensationPerMillisecond = this.configuration.getDouble("checks.reach.latency-compensation-per-ms", 0.0025D);
+        this.cachedMaximumCompensatedPingMillis = this.configuration.getInt("checks.reach.maximum-compensated-ping-ms", 300);
     }
 
     private void migrateDefaults() {
@@ -175,6 +204,16 @@ public final class ConfigManager {
         return this.configuration.getBoolean("checks." + checkId + ".enabled", true);
     }
 
+    /**
+     * When {@code true} (the default), no check may cancel a movement/attack event or
+     * rubberband the player back — evidence is still gathered, scored, and reported to
+     * staff exactly as before, just without any client-visible correction. Set to
+     * {@code false} to restore active enforcement (event cancellation + rubberband).
+     */
+    public boolean passiveMode() {
+        return this.configuration.getBoolean("general.passive-mode", true);
+    }
+
     public String performanceMode() {
         return this.configuration.getString("performance.mode", "normal");
     }
@@ -212,15 +251,15 @@ public final class ConfigManager {
     }
 
     public long exemptionDurationMillis() {
-        return this.configuration.getLong("general.exemption-duration-ms", 3000L);
+        return this.cachedExemptionDurationMillis;
     }
 
     public long maximumMovementSampleMillis() {
-        return this.configuration.getLong("general.maximum-movement-sample-ms", 150L);
+        return this.cachedMaximumMovementSampleMillis;
     }
 
     public double maximumMovementTickMultiplier() {
-        return this.configuration.getDouble("general.maximum-movement-tick-multiplier", 3.0D);
+        return this.cachedMaximumMovementTickMultiplier;
     }
 
     public double actionConfidence() {
@@ -380,11 +419,11 @@ public final class ConfigManager {
     }
 
     public long movementRubberbandCooldownMillis() {
-        return this.configuration.getLong("checks.movement.rubberband-cooldown-ms", 1_500L);
+        return this.cachedMovementRubberbandCooldownMillis;
     }
 
     public long movementEnvironmentExemptionMillis() {
-        return this.configuration.getLong("checks.movement.environment-exemption-ms", 750L);
+        return this.cachedMovementEnvironmentExemptionMillis;
     }
 
     public double verticalMaximumAscentPerTick() {
@@ -393,6 +432,14 @@ public final class ConfigManager {
 
     public double verticalEvidenceScale() {
         return this.configuration.getDouble("checks.vertical-motion.evidence-scale", 2.5D);
+    }
+
+    public double stepMaximumHeight() {
+        return this.configuration.getDouble("checks.step.maximum-height", 0.65D);
+    }
+
+    public double stepEvidenceScale() {
+        return this.configuration.getDouble("checks.step.evidence-scale", 2.0D);
     }
 
     public int clickMinimumSamples() {
@@ -420,15 +467,15 @@ public final class ConfigManager {
     }
 
     public double reachBase() {
-        return this.configuration.getDouble("checks.reach.base-reach", 3.05D);
+        return this.cachedReachBase;
     }
 
     public double latencyCompensationPerMillisecond() {
-        return this.configuration.getDouble("checks.reach.latency-compensation-per-ms", 0.0025D);
+        return this.cachedLatencyCompensationPerMillisecond;
     }
 
     public int maximumCompensatedPingMillis() {
-        return this.configuration.getInt("checks.reach.maximum-compensated-ping-ms", 300);
+        return this.cachedMaximumCompensatedPingMillis;
     }
 
     public double reachEvidenceScale() {

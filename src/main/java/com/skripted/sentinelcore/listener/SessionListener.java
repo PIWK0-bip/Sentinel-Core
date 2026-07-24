@@ -8,9 +8,19 @@ import com.skripted.sentinelcore.profile.ProfileManager;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerRespawnEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
 
 /**
- * Releases per-session state promptly when a player disconnects.
+ * Releases per-session state promptly when a player disconnects, and grants a brief
+ * movement-prediction exemption around teleports and respawns.
+ *
+ * <p>A teleport (warp command, plugin-driven repositioning, portal, /spawn) or a
+ * respawn produces a single-tick position delta with no relationship to normal
+ * physics — left unexempted, the very next {@code PlayerMoveEvent} the movement and
+ * vertical-motion checks see is measured against the pre-teleport location and gets
+ * misread as an impossible jump in speed or altitude. This was a leading cause of
+ * checks flagging legitimate actions as prediction errors.</p>
  */
 public final class SessionListener implements Listener {
     private final CheckRegistry checkRegistry;
@@ -18,14 +28,29 @@ public final class SessionListener implements Listener {
     private final AlertService alertService;
     private final LanguageManager languageManager;
     private final ActiveCalibrationManager calibrationManager;
+    private final com.skripted.sentinelcore.config.ConfigManager configManager;
 
     public SessionListener(CheckRegistry checkRegistry, ProfileManager profileManager, AlertService alertService,
-                           LanguageManager languageManager, ActiveCalibrationManager calibrationManager) {
+                           LanguageManager languageManager, ActiveCalibrationManager calibrationManager,
+                           com.skripted.sentinelcore.config.ConfigManager configManager) {
         this.checkRegistry = checkRegistry;
         this.profileManager = profileManager;
         this.alertService = alertService;
         this.languageManager = languageManager;
         this.calibrationManager = calibrationManager;
+        this.configManager = configManager;
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onTeleport(PlayerTeleportEvent event) {
+        this.profileManager.getOrCreate(event.getPlayer().getUniqueId())
+                .exemptFor(this.configManager.movementEnvironmentExemptionMillis());
+    }
+
+    @EventHandler
+    public void onRespawn(PlayerRespawnEvent event) {
+        this.profileManager.getOrCreate(event.getPlayer().getUniqueId())
+                .exemptFor(this.configManager.movementEnvironmentExemptionMillis());
     }
 
     @EventHandler

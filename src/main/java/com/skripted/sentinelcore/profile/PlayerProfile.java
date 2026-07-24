@@ -44,6 +44,7 @@ public final class PlayerProfile {
     private double serverVerticalVelocity;
     private double blinkViolations;
     private int expensiveSamplingCounter;
+    private double fallDistance;
 
     public PlayerProfile(UUID uniqueId) {
         this.uniqueId = uniqueId;
@@ -60,6 +61,25 @@ public final class PlayerProfile {
 
     public void clearExemption() {
         this.exemptUntilMillis = 0L;
+    }
+
+    /** Adds to the running airborne descent total; call once per tick while falling. */
+    public void accumulateFall(double delta) {
+        if (delta > 0.0D) {
+            this.fallDistance += delta;
+        }
+    }
+
+    /** Returns the accumulated fall distance and resets it to zero (call on landing/impact). */
+    public double consumeFallDistance() {
+        double distance = this.fallDistance;
+        this.fallDistance = 0.0D;
+        return distance;
+    }
+
+    /** Resets the running fall total without returning it (call on any legitimate interruption). */
+    public void resetFall() {
+        this.fallDistance = 0.0D;
     }
 
     public boolean isCheckDisabled(String checkId) {

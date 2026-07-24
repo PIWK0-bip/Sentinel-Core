@@ -1,5 +1,5 @@
 name: SentinelCore
-version: 1.1.0
+version: 1.1.1
 main: com.skripted.sentinelcore.SentinelCorePlugin
 api-version: '1.21'
 description: Adaptive confidence-based anti-cheat foundation for Paper servers.

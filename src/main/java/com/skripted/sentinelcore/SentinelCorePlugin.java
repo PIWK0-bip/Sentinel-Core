@@ -9,9 +9,14 @@ import com.skripted.sentinelcore.check.CheckRegistry;
 import com.skripted.sentinelcore.check.PerformanceProfile;
 import com.skripted.sentinelcore.check.impl.BadPacketCheck;
 import com.skripted.sentinelcore.check.impl.ClickPatternCheck;
+import com.skripted.sentinelcore.check.impl.FallCheck;
+import com.skripted.sentinelcore.check.impl.FlightCheck;
+import com.skripted.sentinelcore.check.impl.JesusCheck;
 import com.skripted.sentinelcore.check.impl.MovementEnvelopeCheck;
 import com.skripted.sentinelcore.check.impl.ReachValidationCheck;
 import com.skripted.sentinelcore.check.impl.RotationAimCheck;
+import com.skripted.sentinelcore.check.impl.SpiderCheck;
+import com.skripted.sentinelcore.check.impl.StepCheck;
 import com.skripted.sentinelcore.check.impl.TimerCheck;
 import com.skripted.sentinelcore.check.impl.VerticalMotionCheck;
 import com.skripted.sentinelcore.command.AntiCheatCommand;
@@ -93,7 +98,7 @@ public final class SentinelCorePlugin extends JavaPlugin {
                 new DetectionListener(this.checkRegistry, this.profileManager, this.configManager, this.calibrationManager), this);
         Bukkit.getPluginManager().registerEvents(new ProfileGuiListener(this.profileGui), this);
         Bukkit.getPluginManager().registerEvents(
-                new SessionListener(this.checkRegistry, this.profileManager, this.alertService, this.languageManager, this.calibrationManager), this);
+                new SessionListener(this.checkRegistry, this.profileManager, this.alertService, this.languageManager, this.calibrationManager, this.configManager), this);
 
         PluginCommand command = getCommand("ac");
         if (command == null) {
@@ -147,8 +152,13 @@ public final class SentinelCorePlugin extends JavaPlugin {
         this.checkRegistry.register(new ReachValidationCheck(this.configManager));
         this.checkRegistry.register(new RotationAimCheck(this.configManager, this.calibrationService));
         this.checkRegistry.register(new VerticalMotionCheck(this.configManager));
+        this.checkRegistry.register(new FlightCheck(this.configManager));
         this.checkRegistry.register(new ClickPatternCheck(this.configManager, this.calibrationService));
         this.checkRegistry.register(new MovementEnvelopeCheck(this.configManager));
+        this.checkRegistry.register(new StepCheck(this.configManager));
+        this.checkRegistry.register(new SpiderCheck(this.configManager));
+        this.checkRegistry.register(new JesusCheck(this.configManager));
+        this.checkRegistry.register(new FallCheck(this.configManager));
     }
 
     private void scheduleTasks() {

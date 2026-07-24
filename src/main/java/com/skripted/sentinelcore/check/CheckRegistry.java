@@ -24,6 +24,14 @@ public final class CheckRegistry {
     private final ViolationLedger violationLedger = new ViolationLedger(2_048);
     private final List<AbstractEvidenceCheck> checks = new ArrayList<>();
 
+    // Cached server-wide performance sample, refreshed at most twice a second instead of
+    // on every dispatch() call (which happens 4-5x per single player movement, for every
+    // online player) - TPS/online-count don't need per-event freshness for this purpose,
+    // and recomputing them that often was pure waste on low-spec servers.
+    private static final long PERFORMANCE_SAMPLE_INTERVAL_MILLIS = 500L;
+    private volatile long lastPerformanceSampleAtMillis = 0L;
+    private volatile double lastSampledTps = 20.0D;
+
     public CheckRegistry(ConfigManager configManager, ProfileManager profileManager, PunishmentService punishmentService, PerformanceProfile performanceProfile, CheckProfiler checkProfiler) {
         this.configManager = configManager;
         this.profileManager = profileManager;
@@ -68,8 +76,7 @@ public final class CheckRegistry {
      */
     public boolean dispatch(Player player, CheckSample sample) {
         var profile = this.profileManager.getOrCreate(player.getUniqueId());
-        double tps = PlayerManager.currentTps();
-        this.performanceProfile.update(tps, org.bukkit.Bukkit.getOnlinePlayers().size());
+        double tps = sampledTps();
         boolean exempt = profile.isExempt()
                 || profile.isBypass()
                 || player.hasPermission(this.configManager.bypassPermission())
@@ -100,6 +107,17 @@ public final class CheckRegistry {
 
     public CheckProfiler checkProfiler() {
         return this.checkProfiler;
+    }
+
+    /** Resamples TPS/online-count and feeds {@link PerformanceProfile} at most twice a second. */
+    private double sampledTps() {
+        long now = System.currentTimeMillis();
+        if (now - this.lastPerformanceSampleAtMillis >= PERFORMANCE_SAMPLE_INTERVAL_MILLIS) {
+            this.lastSampledTps = PlayerManager.currentTps();
+            this.performanceProfile.update(this.lastSampledTps, org.bukkit.Bukkit.getOnlinePlayers().size());
+            this.lastPerformanceSampleAtMillis = now;
+        }
+        return this.lastSampledTps;
     }
 
     public ViolationLedger violationLedger() {

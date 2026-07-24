@@ -194,5 +194,5 @@ A license has not yet been selected. No usage, redistribution, or contribution l
 
 ## Credits
 
-Created by Skripted and PIWK0_bip.  
+Created by Skripted.  
 Developed and maintained by Skripted.

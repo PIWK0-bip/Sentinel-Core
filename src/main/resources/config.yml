@@ -1,6 +1,10 @@
 config-version: 1
 
 general:
+  # When true (default), SentinelCore never cancels movement/attacks or rubberbands
+  # the player back for any check — it only records evidence and alerts staff.
+  # Set to false to restore active enforcement (event cancellation + rubberband).
+  passive-mode: true
   minimum-tps: 18.5
   exemption-duration-ms: 3000
   maximum-movement-sample-ms: 150
@@ -78,6 +82,18 @@ checks:
     enabled: true
     maximum-ascent-per-tick: 0.62
     evidence-scale: 2.5
+  flight:
+    enabled: true
+  step:
+    enabled: true
+    maximum-height: 0.65
+    evidence-scale: 2.0
+  spider:
+    enabled: true
+  jesus:
+    enabled: true
+  fall:
+    enabled: true
   click-pattern:
     enabled: true
     minimum-samples: 25
