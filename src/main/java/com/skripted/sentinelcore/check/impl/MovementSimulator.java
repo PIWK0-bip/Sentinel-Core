@@ -225,4 +225,32 @@ public final class MovementSimulator {
                 || material == Material.WEEPING_VINES_PLANT || material == Material.CAVE_VINES
                 || material == Material.CAVE_VINES_PLANT;
     }
+
+    /**
+     * True when the player currently occupies (or has their head inside) a block
+     * vanilla treats as climbable, e.g. a ladder or vine. Shared with checks that
+     * need to grant extra movement tolerance during climbing, since vanilla
+     * ladder/scaffolding momentum (lateral "pop off" hops, quick direction
+     * reversals near the top of a climb) is easy to mistake for horizontal
+     * cheats if only the steady-state speed multiplier is considered.
+     */
+    public static boolean isClimbing(Player player) {
+        Location location = player.getLocation();
+        Block currentBlock = location.getBlock();
+        return isClimbable(currentBlock.getType())
+                || isClimbable(currentBlock.getRelative(BlockFace.UP).getType());
+    }
+
+    /**
+     * True when the player is in water, a bubble column, or otherwise subject to
+     * liquid physics. Shared with checks that need extra tolerance for the buffety,
+     * current-driven movement liquids produce (e.g. bubble column ejection, wave
+     * bobbing, riptide/depth-strider bursts) that a pure steady-state speed model
+     * under-predicts on any single tick.
+     */
+    public static boolean isInLiquid(Player player) {
+        Material currentType = player.getLocation().getBlock().getType();
+        return player.isInWater() || player.isInLava() || currentType == Material.BUBBLE_COLUMN
+                || (player.isRiptiding() && player.isInWaterOrRainOrBubbleColumn());
+    }
 }

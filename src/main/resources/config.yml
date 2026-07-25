@@ -78,6 +78,13 @@ checks:
     consecutive-window-ms: 1000
     rubberband-cooldown-ms: 1500
     environment-exemption-ms: 750
+    # Minimum permitted travel-ratio while on/near a climbable block (ladder,
+    # vine, scaffolding, etc.) — covers the bursty pop-off/reversal motion at
+    # the top and bottom of a climb that the steady-state climb speed doesn't.
+    climbing-tolerance-multiplier: 1.8
+    # Minimum permitted travel-ratio while in water, lava, a bubble column, or
+    # riptiding — covers current-driven, buffety liquid motion.
+    liquid-tolerance-multiplier: 1.4
   vertical-motion:
     enabled: true
     maximum-ascent-per-tick: 0.62
@@ -117,6 +124,60 @@ checks:
     minimum-mean-delta: 0.05
     maximum-quantization-ratio: 0.85
     evidence-scale: 1.0
+    # Skip the check entirely while swimming/in-liquid or on a climbable block —
+    # camera bob and ladder-top look corrections resemble the anomalies below.
+    exempt-while-swimming-or-climbing: true
+    # Weight applied to instantaneous max-yaw/pitch-delta excess.
+    max-delta-weight: 2.0
+    # Weight applied to GCD-quantization-ratio excess (snapping to exact angles).
+    quantization-weight: 3.0
+    # Expected std-dev as a fraction of the mean delta; drives the smoothness
+    # and over-humanization heuristics below.
+    expected-stddev-ratio: 0.35
+    # Weight applied to the too-smooth (low variance) anomaly score.
+    smoothness-weight: 2.0
+    # Multiple of the mean delta above which variance is considered
+    # artificially over-humanized (injected noise to dodge detection).
+    over-humanization-threshold: 1.5
+    over-humanization-weight: 1.5
+    # Expected fraction of yaw deltas that are natural human micro-corrections.
+    micro-correction-expected-ratio: 0.15
+    micro-correction-weight: 2.0
+
+  # Anti-Knockback: detects a client reducing or canceling the recoil the server
+  # applied after a melee hit. Requires ProtocolLib for precise packet-confirmed
+  # synchronization; without it, this falls back to a fixed ping-derived delay
+  # (still functional, just less precise under jitter). See KnockbackSyncService.
+  knockback:
+    enabled: true
+    # How many post-sync ticks of movement are accumulated before scoring (1-3).
+    sync-window-ticks: 3
+    # Max wait for the ProtocolLib keepalive echo before discarding the sample
+    # unmeasured rather than risk counting in-flight packets.
+    sync-timeout-ms: 300
+    # Knockback below this horizontal magnitude is ignored entirely.
+    min-expected-horizontal: 0.05
+    # Fraction of expected recoil a legitimate client may lose to ping/friction/
+    # reconciliation noise before it counts as evidence (0.20 = 80% recoil is fine).
+    tolerance: 0.20
+    # Evidence for a fully-negated (0% recoil) knockback; scales linearly to 0 at
+    # the tolerance line (e.g. a small deflection lands near evidence ~1).
+    full-negation-evidence: 3.0
+    # How recently the player must have taken an ENTITY_ATTACK hit for a velocity
+    # change to be treated as combat knockback (vs. explosions, pearls, elytra, etc).
+    combat-correlation-window-ms: 150
+    # Ping/jitter above these bypass the check — too much travel-time uncertainty.
+    max-safe-ping-ms: 300
+    max-ping-jitter-ms: 150
+    # Re-apply the missing recoil via setVelocity on a confirmed flag, instead of
+    # only reporting/punishing. Ignored while general.passive-mode is true.
+    correct-velocity: true
+    cancel-confidence: 0.90
+    cancel-violations: 4.0
+    alert-confidence: 0.94
+    alert-violations: 6.0
+    min-consecutive-flags: 2
+    consecutive-window-ms: 1500
 
 calibration:
   enabled: true
@@ -133,6 +194,12 @@ calibration:
   hard-max-multiplier: 1.40
   min-session-ms: 300000
   suspicion-lookback-ms: 900000
+  # Samples older than this are dropped from the population window during
+  # recalibration, not just evicted by ring-buffer capacity. Prevents stale
+  # data (from a low-population server, a since-changed patch/state, or a
+  # player who's no longer representative) from influencing thresholds
+  # indefinitely. Default 6 hours.
+  sample-max-age-ms: 21600000
   player:
     min-samples: 200
     min-multiplier: 0.93

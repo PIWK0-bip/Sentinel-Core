@@ -4,6 +4,7 @@ import com.skripted.sentinelcore.calibration.ActiveCalibrationManager;
 import com.skripted.sentinelcore.check.CheckRegistry;
 import com.skripted.sentinelcore.check.impl.ClickSample;
 import com.skripted.sentinelcore.check.impl.FallImpactSample;
+import com.skripted.sentinelcore.check.impl.KnockbackSample;
 import com.skripted.sentinelcore.check.impl.MovementSample;
 import com.skripted.sentinelcore.check.impl.MovementSimulator;
 import com.skripted.sentinelcore.check.impl.ReachSample;
@@ -12,6 +13,8 @@ import com.skripted.sentinelcore.check.impl.SurfaceMovementSample;
 import com.skripted.sentinelcore.check.impl.TimerSample;
 import com.skripted.sentinelcore.check.impl.VerticalMotionSample;
 import com.skripted.sentinelcore.config.ConfigManager;
+import com.skripted.sentinelcore.knockback.KnockbackSyncService;
+import com.skripted.sentinelcore.knockback.KnockbackTracker;
 import com.skripted.sentinelcore.profile.PlayerProfile;
 import com.skripted.sentinelcore.profile.ProfileManager;
 import org.bukkit.Location;
@@ -38,13 +41,23 @@ public final class DetectionListener implements Listener {
     private final ProfileManager profileManager;
     private final ConfigManager configManager;
     private final ActiveCalibrationManager calibrationManager;
+    private final KnockbackTracker knockbackTracker;
+    private final KnockbackSyncService knockbackSyncService;
 
     public DetectionListener(CheckRegistry checkRegistry, ProfileManager profileManager,
                              ConfigManager configManager, ActiveCalibrationManager calibrationManager) {
+        this(checkRegistry, profileManager, configManager, calibrationManager, null, null);
+    }
+
+    public DetectionListener(CheckRegistry checkRegistry, ProfileManager profileManager,
+                             ConfigManager configManager, ActiveCalibrationManager calibrationManager,
+                             KnockbackTracker knockbackTracker, KnockbackSyncService knockbackSyncService) {
         this.checkRegistry = checkRegistry;
         this.profileManager = profileManager;
         this.configManager = configManager;
         this.calibrationManager = calibrationManager;
+        this.knockbackTracker = knockbackTracker;
+        this.knockbackSyncService = knockbackSyncService;
     }
 
     @EventHandler(ignoreCancelled = true)
@@ -101,12 +114,27 @@ public final class DetectionListener implements Listener {
         }
 
         // ---- surface interaction checks (step / spider / jesus) ----
+        boolean collidedHorizontally = isCollidedHorizontally(player);
+        boolean inLiquid = player.isInWaterOrRainOrBubbleColumn();
+        boolean onClimbable = touchesClimbable(player);
         this.checkRegistry.dispatch(player, new SurfaceMovementSample(
                 player.getUniqueId(), now, elapsedMillis, verticalDelta,
-                isCollidedHorizontally(player), player.isOnGround(), wasOnGround,
-                player.isInWaterOrRainOrBubbleColumn(), touchesClimbable(player),
+                collidedHorizontally, player.isOnGround(), wasOnGround,
+                inLiquid, onClimbable,
                 player.isSneaking(), player.isSprinting(), player.isSwimming()
         ));
+
+        // ---- knockback recoil verification ----
+        if (this.knockbackTracker != null) {
+            KnockbackSample knockbackSample = this.knockbackTracker.feedMovement(
+                    player, deltaX, deltaY, deltaZ, collidedHorizontally, inLiquid, onClimbable, now);
+            if (knockbackSample != null) {
+                boolean knockbackFlagged = this.checkRegistry.dispatch(player, knockbackSample);
+                if (knockbackFlagged && !this.configManager.passiveMode() && this.configManager.knockbackCorrectVelocity()) {
+                    correctKnockback(player, knockbackSample);
+                }
+            }
+        }
 
         // ---- timer check ----
         this.checkRegistry.dispatch(player, new TimerSample(player.getUniqueId(), now, elapsedMillis));
@@ -137,9 +165,24 @@ public final class DetectionListener implements Listener {
 
     @EventHandler(ignoreCancelled = true)
     public void onVelocity(PlayerVelocityEvent event) {
-        PlayerProfile profile = this.profileManager.getOrCreate(event.getPlayer().getUniqueId());
-        profile.recordServerVelocity(event.getVelocity(), System.currentTimeMillis());
+        Player player = event.getPlayer();
+        PlayerProfile profile = this.profileManager.getOrCreate(player.getUniqueId());
+        long now = System.currentTimeMillis();
+        profile.recordServerVelocity(event.getVelocity(), now);
         profile.exemptFor(this.configManager.movementEnvironmentExemptionMillis());
+
+        if (this.knockbackTracker != null
+                && profile.hasRecentCombat(now, this.configManager.knockbackCombatCorrelationWindowMillis())) {
+            this.knockbackTracker.registerExpectedVelocity(player, event.getVelocity(), now);
+            if (this.knockbackSyncService != null && this.knockbackSyncService.isAvailable()) {
+                this.knockbackSyncService.sendSync(player);
+            } else {
+                // No packet-confirmed sync available (ProtocolLib not installed) - open the
+                // window immediately rather than never measuring this hit at all. Less precise
+                // against in-flight packets, but still functional.
+                this.knockbackTracker.openWindow(player.getUniqueId(), now);
+            }
+        }
     }
 
     @EventHandler(ignoreCancelled = true)
@@ -155,6 +198,21 @@ public final class DetectionListener implements Listener {
         long now = System.currentTimeMillis();
         profile.recordClick(now);
         this.checkRegistry.dispatch(player, new ClickSample(player.getUniqueId(), now));
+    }
+
+    /**
+     * Records every damage a player takes (cause + timestamp only) so the knockback check
+     * can detect a second, independently-caused damage event landing near a melee hit -
+     * see {@link PlayerProfile#hasConflictingDamage}. Deliberately separate from
+     * {@link #onFallDamage} and {@link #onDamage}, which have their own cause-specific logic.
+     */
+    @EventHandler(ignoreCancelled = true)
+    public void onAnyDamage(EntityDamageEvent event) {
+        if (!(event.getEntity() instanceof Player player)) {
+            return;
+        }
+        this.profileManager.getOrCreate(player.getUniqueId())
+                .recordDamage(System.currentTimeMillis(), event.getCause().name());
     }
 
     @EventHandler(ignoreCancelled = true)
@@ -224,6 +282,25 @@ public final class DetectionListener implements Listener {
         org.bukkit.inventory.ItemStack boots = player.getInventory().getBoots();
         return boots != null && boots.getEnchantments().keySet().stream()
                 .anyMatch(enchant -> enchant.getKey().getKey().equalsIgnoreCase("feather_falling"));
+    }
+
+    /**
+     * Re-applies the recoil the client failed to produce, along the original knockback's
+     * horizontal direction, instead of teleporting the player back - this corrects the
+     * physics outcome a legitimate client would have produced without a visible rubberband.
+     */
+    private void correctKnockback(Player player, KnockbackSample sample) {
+        double missingHorizontal = Math.max(0.0D, sample.expectedHorizontal() - sample.actualHorizontal());
+        double missingVertical = Math.max(0.0D, sample.expectedVertical() - sample.actualVertical());
+        if (missingHorizontal <= 1.0E-4D && missingVertical <= 1.0E-4D) {
+            return;
+        }
+        Vector correction = new Vector(
+                sample.directionX() * missingHorizontal,
+                missingVertical,
+                sample.directionZ() * missingHorizontal
+        );
+        player.setVelocity(player.getVelocity().add(correction));
     }
 
     private static double clamp(double value, double minimum, double maximum) {

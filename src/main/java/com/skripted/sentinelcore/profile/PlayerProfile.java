@@ -45,6 +45,17 @@ public final class PlayerProfile {
     private double blinkViolations;
     private int expensiveSamplingCounter;
     private double fallDistance;
+    private long lastDamageMillis;
+    private String lastDamageCause;
+    private long secondLastDamageMillis;
+    private String secondLastDamageCause;
+
+    /** Raw brand string reported by the client on the {@code minecraft:brand}/{@code MC|Brand} channel. */
+    private String clientBrand;
+    /** True when the reported brand conflicts with the plugin channels the client actually has open. */
+    private boolean brandSpoofWarning;
+    /** Plugin channels the client registered via the {@code minecraft:register} handshake, last observed. */
+    private final Set<String> observedPluginChannels = new java.util.HashSet<>();
 
     public PlayerProfile(UUID uniqueId) {
         this.uniqueId = uniqueId;
@@ -125,6 +136,31 @@ public final class PlayerProfile {
 
     public void recordCombat(long now) {
         this.lastCombatMillis = now > 0L ? now : System.currentTimeMillis();
+    }
+
+    /** Records any damage event's timestamp and cause, keeping the two most recent. */
+    public void recordDamage(long now, String cause) {
+        long normalizedNow = now > 0L ? now : System.currentTimeMillis();
+        this.secondLastDamageMillis = this.lastDamageMillis;
+        this.secondLastDamageCause = this.lastDamageCause;
+        this.lastDamageMillis = normalizedNow;
+        this.lastDamageCause = cause;
+    }
+
+    /**
+     * True when a damage event with a cause other than {@code excludingCause} landed within
+     * {@code windowMillis} of the most recent damage event. Used to bypass the knockback check
+     * when a hit is confounded by a second, independent damage/velocity source in the same
+     * moment (e.g. fall or fire damage stacking with a melee hit), since the resulting
+     * movement can't be cleanly attributed to either source alone.
+     */
+    public boolean hasConflictingDamage(long now, String excludingCause, long windowMillis) {
+        if (this.secondLastDamageCause == null
+                || (excludingCause != null && this.secondLastDamageCause.equals(excludingCause))) {
+            return false;
+        }
+        long normalizedNow = now > 0L ? now : System.currentTimeMillis();
+        return normalizedNow - this.secondLastDamageMillis <= Math.max(0L, windowMillis);
     }
 
     public boolean hasRecentCombat(long now, long windowMillis) {
@@ -223,6 +259,22 @@ public final class PlayerProfile {
         this.bypass = bypass;
     }
 
+    public void setClientBrand(String clientBrand) {
+        this.clientBrand = clientBrand;
+    }
+
+    public void setBrandSpoofWarning(boolean brandSpoofWarning) {
+        this.brandSpoofWarning = brandSpoofWarning;
+    }
+
+    /** Replaces the last-known set of plugin channels the client had registered. */
+    public void updateObservedPluginChannels(Set<String> channels) {
+        this.observedPluginChannels.clear();
+        if (channels != null) {
+            this.observedPluginChannels.addAll(channels);
+        }
+    }
+
     public void resetTransientState() {
         this.exemptUntilMillis = 0L;
         this.lastMovementMillis = 0L;
@@ -233,5 +285,9 @@ public final class PlayerProfile {
         this.velocityRecordedMillis = 0L;
         this.blinkViolations = 0.0D;
         this.expensiveSamplingCounter = 0;
+        this.lastDamageMillis = 0L;
+        this.lastDamageCause = null;
+        this.secondLastDamageMillis = 0L;
+        this.secondLastDamageCause = null;
     }
 }

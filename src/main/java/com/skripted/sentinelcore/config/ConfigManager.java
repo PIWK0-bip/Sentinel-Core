@@ -149,6 +149,8 @@ public final class ConfigManager {
         validateRange("checks.movement.consecutive-window-ms", 1_000.0D, 100.0D, 5_000.0D);
         validateRange("checks.movement.rubberband-cooldown-ms", 1_500.0D, 250.0D, 60_000.0D);
         validateRange("checks.movement.environment-exemption-ms", 750.0D, 100.0D, 10_000.0D);
+        validateRange("checks.movement.climbing-tolerance-multiplier", 1.8D, 1.0D, 5.0D);
+        validateRange("checks.movement.liquid-tolerance-multiplier", 1.4D, 1.0D, 5.0D);
         validateRange("checks.vertical-motion.maximum-ascent-per-tick", 0.62D, 0.42D, 3.0D);
         validateRange("checks.vertical-motion.evidence-scale", 2.5D, 0.1D, 20.0D);
         validateRange("checks.click-pattern.maximum-cps", 18.0D, 1.0D, 100.0D);
@@ -164,6 +166,14 @@ public final class ConfigManager {
         validateRange("checks.rotation.minimum-mean-delta", 0.05D, 0.001D, 10.0D);
         validateRange("checks.rotation.maximum-quantization-ratio", 0.85D, 0.0D, 1.0D);
         validateRange("checks.rotation.evidence-scale", 1.0D, 0.0D, 10.0D);
+        validateRange("checks.rotation.max-delta-weight", 2.0D, 0.0D, 10.0D);
+        validateRange("checks.rotation.quantization-weight", 3.0D, 0.0D, 10.0D);
+        validateRange("checks.rotation.expected-stddev-ratio", 0.35D, 0.01D, 2.0D);
+        validateRange("checks.rotation.smoothness-weight", 2.0D, 0.0D, 10.0D);
+        validateRange("checks.rotation.over-humanization-threshold", 1.5D, 1.0D, 5.0D);
+        validateRange("checks.rotation.over-humanization-weight", 1.5D, 0.0D, 10.0D);
+        validateRange("checks.rotation.micro-correction-expected-ratio", 0.15D, 0.0D, 1.0D);
+        validateRange("checks.rotation.micro-correction-weight", 2.0D, 0.0D, 10.0D);
         validateRange("calibration.interval-ticks", 36_000.0D, 1_200.0D, 720_000.0D);
         validateRange("calibration.population-window-size", 4_000.0D, 100.0D, 50_000.0D);
         validateRange("calibration.min-samples", 300.0D, 10.0D, 50_000.0D);
@@ -177,6 +187,18 @@ public final class ConfigManager {
         validateRange("calibration.hard-max-multiplier", 1.40D, 1.0D, 3.0D);
         validateRange("calibration.min-session-ms", 300_000.0D, 0.0D, 3_600_000.0D);
         validateRange("calibration.suspicion-lookback-ms", 900_000.0D, 0.0D, 21_600_000.0D);
+        validateRange("calibration.sample-max-age-ms", 21_600_000.0D, 300_000.0D, 604_800_000.0D);
+
+        validateRange("checks.knockback.sync-window-ticks", 3.0D, 1.0D, 3.0D);
+        validateRange("checks.knockback.sync-timeout-ms", 300.0D, 50.0D, 2_000.0D);
+        validateRange("checks.knockback.min-expected-horizontal", 0.05D, 0.0D, 1.0D);
+        validateRange("checks.knockback.tolerance", 0.20D, 0.0D, 0.9D);
+        validateRange("checks.knockback.full-negation-evidence", 3.0D, 0.0D, 10.0D);
+        validateRange("checks.knockback.combat-correlation-window-ms", 150.0D, 20.0D, 1_000.0D);
+        validateRange("checks.knockback.max-safe-ping-ms", 300.0D, 50.0D, 2_000.0D);
+        validateRange("checks.knockback.max-ping-jitter-ms", 150.0D, 20.0D, 1_000.0D);
+        validateRange("checks.knockback.min-consecutive-flags", 2.0D, 1.0D, 10.0D);
+        validateRange("checks.knockback.consecutive-window-ms", 1_500.0D, 200.0D, 10_000.0D);
         validateRange("calibration.player.min-samples", 200.0D, 10.0D, 50_000.0D);
         validateRange("calibration.player.min-multiplier", 0.93D, 0.5D, 1.0D);
         validateRange("calibration.player.max-multiplier", 1.07D, 1.0D, 2.0D);
@@ -426,6 +448,16 @@ public final class ConfigManager {
         return this.cachedMovementEnvironmentExemptionMillis;
     }
 
+    /** Minimum permitted ratio while the player is on/near a climbable block (ladder, vine, scaffolding, etc.). */
+    public double movementClimbingToleranceMultiplier() {
+        return this.configuration.getDouble("checks.movement.climbing-tolerance-multiplier", 1.8D);
+    }
+
+    /** Minimum permitted ratio while the player is in water, lava, a bubble column, or riptiding. */
+    public double movementLiquidToleranceMultiplier() {
+        return this.configuration.getDouble("checks.movement.liquid-tolerance-multiplier", 1.4D);
+    }
+
     public double verticalMaximumAscentPerTick() {
         return this.configuration.getDouble("checks.vertical-motion.maximum-ascent-per-tick", 0.62D);
     }
@@ -510,6 +542,58 @@ public final class ConfigManager {
         return this.configuration.getDouble("checks.rotation.evidence-scale", 1.0D);
     }
 
+    /** Weight applied to instantaneous max-yaw/pitch-delta excess over the configured maximum. */
+    public double rotationMaxDeltaWeight() {
+        return this.configuration.getDouble("checks.rotation.max-delta-weight", 2.0D);
+    }
+
+    /** Weight applied to GCD-quantization-ratio excess over the configured maximum. */
+    public double rotationQuantizationWeight() {
+        return this.configuration.getDouble("checks.rotation.quantization-weight", 3.0D);
+    }
+
+    /** Ratio of mean delta used as the expected standard deviation for the smoothness/over-humanization heuristics. */
+    public double rotationExpectedStdDevRatio() {
+        return this.configuration.getDouble("checks.rotation.expected-stddev-ratio", 0.35D);
+    }
+
+    /** Weight applied to the too-smooth (low variance) anomaly score. */
+    public double rotationSmoothnessWeight() {
+        return this.configuration.getDouble("checks.rotation.smoothness-weight", 2.0D);
+    }
+
+    /** Multiple of the mean delta above which variance is considered artificially over-humanized. */
+    public double rotationOverHumanizationThreshold() {
+        return this.configuration.getDouble("checks.rotation.over-humanization-threshold", 1.5D);
+    }
+
+    /** Weight applied to the over-humanization (too-random) anomaly score. */
+    public double rotationOverHumanizationWeight() {
+        return this.configuration.getDouble("checks.rotation.over-humanization-weight", 1.5D);
+    }
+
+    /** Expected fraction of yaw deltas that are natural human micro-corrections. */
+    public double rotationMicroCorrectionExpectedRatio() {
+        return this.configuration.getDouble("checks.rotation.micro-correction-expected-ratio", 0.15D);
+    }
+
+    /** Weight applied to the missing-micro-correction anomaly score. */
+    public double rotationMicroCorrectionWeight() {
+        return this.configuration.getDouble("checks.rotation.micro-correction-weight", 2.0D);
+    }
+
+    /**
+     * When true (default), the rotation check is skipped entirely while the
+     * player is swimming/in liquid or on a climbable block. View-bob from
+     * water physics and the rapid look corrections players make while
+     * fighting on a ladder or in water both resemble the smoothness/quantization
+     * anomalies this check looks for, so it exempts those states rather than
+     * trying to model them statistically.
+     */
+    public boolean rotationExemptWhileSwimmingOrClimbing() {
+        return this.configuration.getBoolean("checks.rotation.exempt-while-swimming-or-climbing", true);
+    }
+
     public double blinkViolationThreshold() {
         return this.configuration.getDouble("general.blink-violation-threshold", 3.0D);
     }
@@ -591,6 +675,113 @@ public final class ConfigManager {
 
     public long calibrationSuspicionLookbackMillis() {
         return this.configuration.getLong("calibration.suspicion-lookback-ms", 900_000L);
+    }
+
+    /**
+     * Samples older than this are dropped from the population window during
+     * recalibration instead of only being evicted by ring-buffer capacity.
+     * Without this, a low-population server can keep multi-day-old samples
+     * (from a since-changed server state, patch, or a player who is no longer
+     * representative) influencing today's thresholds indefinitely.
+     */
+    public long calibrationSampleMaxAgeMillis() {
+        return this.configuration.getLong("calibration.sample-max-age-ms", 21_600_000L);
+    }
+
+    // ---- knockback (anti-KB-cancel) ----
+
+    /**
+     * How many post-sync ticks of realized movement are accumulated before the
+     * knockback check evaluates recoil (the "Physics Window"). 1-3 per the
+     * detection design; higher catches slower/partial negation but is more
+     * exposed to unrelated movement (strafing, further hits) during the window.
+     */
+    public int knockbackSyncWindowTicks() {
+        return Math.max(1, Math.min(3, this.configuration.getInt("checks.knockback.sync-window-ticks", 3)));
+    }
+
+    /**
+     * How long to wait for the sync round-trip (ProtocolLib keepalive echo) before
+     * giving up on a pending knockback and discarding it unmeasured, rather than
+     * risk opening the window against packets that were already in flight.
+     */
+    public long knockbackSyncTimeoutMillis() {
+        return this.configuration.getLong("checks.knockback.sync-timeout-ms", 300L);
+    }
+
+    /** Knockback below this horizontal magnitude is ignored entirely (not worth measuring). */
+    public double knockbackMinExpectedHorizontal() {
+        return this.configuration.getDouble("checks.knockback.min-expected-horizontal", 0.05D);
+    }
+
+    /**
+     * Fraction of expected recoil a legitimate client is allowed to lose to ping,
+     * friction, and prediction-reconciliation noise before it counts as evidence.
+     * E.g. 0.20 permits down to 80% realized recoil with zero evidence.
+     */
+    public double knockbackTolerance() {
+        return this.configuration.getDouble("checks.knockback.tolerance", 0.20D);
+    }
+
+    /** Evidence awarded for a fully-negated (0% recoil) knockback; scales down linearly to 0 at the tolerance line. */
+    public double knockbackFullNegationEvidence() {
+        return this.configuration.getDouble("checks.knockback.full-negation-evidence", 3.0D);
+    }
+
+    /**
+     * How recently the player must have taken an ENTITY_ATTACK hit for a subsequent
+     * {@code PlayerVelocityEvent} to be treated as combat knockback (as opposed to an
+     * explosion, ender pearl, elytra boost, or other plugin-driven velocity change).
+     */
+    public long knockbackCombatCorrelationWindowMillis() {
+        return this.configuration.getLong("checks.knockback.combat-correlation-window-ms", 150L);
+    }
+
+    /** Ping above this at window-close bypasses the check — too much travel-time uncertainty to trust the sample. */
+    public int knockbackMaxSafePingMillis() {
+        return Math.max(0, this.configuration.getInt("checks.knockback.max-safe-ping-ms", 300));
+    }
+
+    /** Ping swing between registration and window-close above this bypasses the check (connection jitter/spike). */
+    public int knockbackMaxPingJitterMillis() {
+        return Math.max(0, this.configuration.getInt("checks.knockback.max-ping-jitter-ms", 150));
+    }
+
+    /**
+     * When true (and not in passive mode), a confirmed knockback-cancel flag re-applies
+     * the missing recoil directly via {@code Player#setVelocity}, instead of only
+     * reporting/punishing — corrects the physics outcome without a visible teleport.
+     */
+    public boolean knockbackCorrectVelocity() {
+        return this.configuration.getBoolean("checks.knockback.correct-velocity", true);
+    }
+
+    public double knockbackCancelConfidence() {
+        return this.configuration.contains("checks.knockback.cancel-confidence")
+                ? this.configuration.getDouble("checks.knockback.cancel-confidence", 0.90D) : this.actionConfidence();
+    }
+
+    public double knockbackCancelViolations() {
+        return this.configuration.contains("checks.knockback.cancel-violations")
+                ? this.configuration.getDouble("checks.knockback.cancel-violations", 4.0D) : this.actionViolations();
+    }
+
+    public double knockbackAlertConfidence() {
+        return this.configuration.contains("checks.knockback.alert-confidence")
+                ? this.configuration.getDouble("checks.knockback.alert-confidence", 0.94D) : this.actionConfidence();
+    }
+
+    public double knockbackAlertViolations() {
+        return this.configuration.contains("checks.knockback.alert-violations")
+                ? this.configuration.getDouble("checks.knockback.alert-violations", 6.0D) : this.actionViolations();
+    }
+
+    public int knockbackMinConsecutiveFlags() {
+        return Math.max(1, this.configuration.getInt("checks.knockback.min-consecutive-flags", 2));
+    }
+
+    public long knockbackConsecutiveWindowMillis() {
+        return this.configuration.getLong("checks.knockback.consecutive-window-ms", 1_500L);
     }
 
     public int calibrationPlayerMinSamples() {

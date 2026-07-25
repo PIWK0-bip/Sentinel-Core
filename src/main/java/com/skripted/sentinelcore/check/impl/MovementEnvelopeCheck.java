@@ -88,6 +88,24 @@ public final class MovementEnvelopeCheck extends AbstractEvidenceCheck {
             permittedRatio = Math.max(permittedRatio, 1.0D + recentVelocity * this.configManager.movementVelocityBoostFactor());
         }
 
+        // Climbing (ladders/vines/scaffolding) produces bursty lateral pop-off
+        // and direction-reversal motion at the top/bottom of a climb that the
+        // steady-state 0.35x climb multiplier in MovementSimulator doesn't
+        // fully cover on any single tick.
+        boolean climbing = MovementSimulator.isClimbing(context.player());
+        if (climbing) {
+            permittedRatio = Math.max(permittedRatio, this.configManager.movementClimbingToleranceMultiplier());
+        }
+
+        // Liquids (water, bubble columns, riptide) produce current-driven,
+        // buffety motion that a pure steady-state speed model under-predicts
+        // on any single tick, independent of the dedicated riptide handling
+        // in MovementSimulator.
+        boolean inLiquid = MovementSimulator.isInLiquid(context.player());
+        if (inLiquid) {
+            permittedRatio = Math.max(permittedRatio, this.configManager.movementLiquidToleranceMultiplier());
+        }
+
         if (ratio <= permittedRatio) {
             if (ratio <= this.configManager.movementTolerance() * 1.08D) {
                 context.profile().getMovementRatios().add(ratio);
@@ -96,8 +114,8 @@ public final class MovementEnvelopeCheck extends AbstractEvidenceCheck {
         }
 
         double evidence = (ratio - permittedRatio) * this.configManager.movementEvidenceScale();
-        String detail = String.format("travel=%.3f predicted=%.3f ratio=%.2f insideBlock=%s",
-                movement.observedDistance(), predictedLimit, ratio, insideBlock);
+        String detail = String.format("travel=%.3f predicted=%.3f ratio=%.2f insideBlock=%s climbing=%s inLiquid=%s",
+                movement.observedDistance(), predictedLimit, ratio, insideBlock, climbing, inLiquid);
         return new CheckOutcome(id(), evidence, true, true, detail);
     }
 }

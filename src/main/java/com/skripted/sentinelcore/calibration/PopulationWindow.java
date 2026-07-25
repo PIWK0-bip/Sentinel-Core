@@ -21,6 +21,7 @@ final class PopulationWindow {
     private final int capacity;
     private final UUID[] owners;
     private final double[] values;
+    private final long[] timestamps;
     private int size;
     private int nextIndex;
     private final Map<UUID, Integer> perPlayerCounts = new HashMap<>();
@@ -29,9 +30,14 @@ final class PopulationWindow {
         this.capacity = Math.max(16, capacity);
         this.owners = new UUID[this.capacity];
         this.values = new double[this.capacity];
+        this.timestamps = new long[this.capacity];
     }
 
     synchronized void add(UUID owner, double value) {
+        add(owner, value, System.currentTimeMillis());
+    }
+
+    synchronized void add(UUID owner, double value, long now) {
         if (owner == null || !Double.isFinite(value)) {
             return;
         }
@@ -52,8 +58,61 @@ final class PopulationWindow {
 
         this.owners[this.nextIndex] = owner;
         this.values[this.nextIndex] = value;
+        this.timestamps[this.nextIndex] = now;
         this.nextIndex = (this.nextIndex + 1) % this.capacity;
         this.perPlayerCounts.merge(owner, 1, Integer::sum);
+    }
+
+    /**
+     * Drops every sample older than {@code maxAgeMillis}. This is a compaction,
+     * not a ring-buffer eviction: remaining samples are repacked to the front
+     * of the arrays in their original relative order so indices stay contiguous
+     * for {@link #percentile(double)} and {@link #valuesFor(UUID)}.
+     *
+     * <p>Without this, a low-population or low-traffic server could keep
+     * multi-day-old samples influencing today's thresholds indefinitely,
+     * since ring-buffer capacity alone might never fill up.</p>
+     */
+    synchronized boolean purgeExpired(long now, long maxAgeMillis) {
+        if (maxAgeMillis <= 0L || this.size == 0) {
+            return false;
+        }
+        long cutoff = now - maxAgeMillis;
+
+        // Oldest-first walk of the logical (unwrapped) order.
+        int oldestIndex = (this.nextIndex - this.size + this.capacity) % this.capacity;
+        UUID[] keptOwners = new UUID[this.size];
+        double[] keptValues = new double[this.size];
+        long[] keptTimestamps = new long[this.size];
+        int kept = 0;
+        boolean removedAny = false;
+
+        for (int i = 0; i < this.size; i++) {
+            int index = (oldestIndex + i) % this.capacity;
+            if (this.timestamps[index] < cutoff) {
+                removedAny = true;
+                continue;
+            }
+            keptOwners[kept] = this.owners[index];
+            keptValues[kept] = this.values[index];
+            keptTimestamps[kept] = this.timestamps[index];
+            kept++;
+        }
+
+        if (!removedAny) {
+            return false;
+        }
+
+        this.perPlayerCounts.clear();
+        for (int i = 0; i < kept; i++) {
+            this.owners[i] = keptOwners[i];
+            this.values[i] = keptValues[i];
+            this.timestamps[i] = keptTimestamps[i];
+            this.perPlayerCounts.merge(keptOwners[i], 1, Integer::sum);
+        }
+        this.size = kept;
+        this.nextIndex = kept % this.capacity;
+        return true;
     }
 
     synchronized int size() {

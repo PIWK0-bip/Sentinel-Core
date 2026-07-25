@@ -2,6 +2,7 @@ package com.skripted.sentinelcore.command;
 
 import com.skripted.sentinelcore.SentinelCorePlugin;
 import com.skripted.sentinelcore.calibration.CalibrationCommandHandler;
+import com.skripted.sentinelcore.brand.ClientBrandTracker;
 import com.skripted.sentinelcore.check.AbstractEvidenceCheck;
 import com.skripted.sentinelcore.profile.PlayerProfile;
 import org.bukkit.Bukkit;
@@ -159,6 +160,7 @@ public final class AntiCheatCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage("§7Skill: §f" + String.format("%.2f", profile.skillScore())
                 + " §7Reaction: §f" + String.format("%.2f", profile.reactionScore())
                 + " §7Violations: §f" + String.format("%.2f", this.plugin.getCheckRegistry().totalViolations(target)));
+        sender.sendMessage("§7Client brand: " + ClientBrandTracker.formatForAdmin(profile));
         return true;
     }
 

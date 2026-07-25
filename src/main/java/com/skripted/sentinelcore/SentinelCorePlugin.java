@@ -4,6 +4,7 @@ import com.skripted.sentinelcore.alert.AlertService;
 import com.skripted.sentinelcore.calibration.ActiveCalibrationManager;
 import com.skripted.sentinelcore.calibration.CalibrationAuditLog;
 import com.skripted.sentinelcore.calibration.GlobalCalibrationService;
+import com.skripted.sentinelcore.brand.ClientBrandTracker;
 import com.skripted.sentinelcore.check.CheckProfiler;
 import com.skripted.sentinelcore.check.CheckRegistry;
 import com.skripted.sentinelcore.check.PerformanceProfile;
@@ -12,6 +13,7 @@ import com.skripted.sentinelcore.check.impl.ClickPatternCheck;
 import com.skripted.sentinelcore.check.impl.FallCheck;
 import com.skripted.sentinelcore.check.impl.FlightCheck;
 import com.skripted.sentinelcore.check.impl.JesusCheck;
+import com.skripted.sentinelcore.check.impl.KnockbackCheck;
 import com.skripted.sentinelcore.check.impl.MovementEnvelopeCheck;
 import com.skripted.sentinelcore.check.impl.ReachValidationCheck;
 import com.skripted.sentinelcore.check.impl.RotationAimCheck;
@@ -24,6 +26,8 @@ import com.skripted.sentinelcore.compat.VersionCompatibility;
 import com.skripted.sentinelcore.config.ConfigManager;
 import com.skripted.sentinelcore.gui.ProfileGui;
 import com.skripted.sentinelcore.gui.ProfileGuiListener;
+import com.skripted.sentinelcore.knockback.KnockbackSyncService;
+import com.skripted.sentinelcore.knockback.KnockbackTracker;
 import com.skripted.sentinelcore.language.LanguageManager;
 import com.skripted.sentinelcore.listener.DetectionListener;
 import com.skripted.sentinelcore.listener.SessionListener;
@@ -53,6 +57,9 @@ public final class SentinelCorePlugin extends JavaPlugin {
     private CheckRegistry checkRegistry;
     private ProfileGui profileGui;
     private CalibrationAuditLog auditLog;
+    private KnockbackTracker knockbackTracker;
+    private KnockbackSyncService knockbackSyncService;
+    private ClientBrandTracker clientBrandTracker;
     private BukkitTask maintenanceTask;
     private BukkitTask calibrationTask;
 
@@ -83,6 +90,8 @@ public final class SentinelCorePlugin extends JavaPlugin {
         this.calibrationService = new GlobalCalibrationService(this, this.configManager, this.auditLog);
         this.calibrationManager = new ActiveCalibrationManager(this, this.auditLog);
         this.performanceProfile = new PerformanceProfile(this, this.configManager);
+        this.knockbackTracker = new KnockbackTracker(this.configManager, this.profileManager);
+        this.knockbackSyncService = new KnockbackSyncService(this, this.knockbackTracker);
         this.checkRegistry = new CheckRegistry(
                 this.configManager,
                 this.profileManager,
@@ -93,12 +102,17 @@ public final class SentinelCorePlugin extends JavaPlugin {
         registerChecks();
         this.checkRegistry.enable();
 
+        this.clientBrandTracker = new ClientBrandTracker(this, this.profileManager);
+        this.clientBrandTracker.register();
+
         this.profileGui = new ProfileGui(this.profileManager);
         Bukkit.getPluginManager().registerEvents(
-                new DetectionListener(this.checkRegistry, this.profileManager, this.configManager, this.calibrationManager), this);
+                new DetectionListener(this.checkRegistry, this.profileManager, this.configManager,
+                        this.calibrationManager, this.knockbackTracker, this.knockbackSyncService), this);
         Bukkit.getPluginManager().registerEvents(new ProfileGuiListener(this.profileGui), this);
         Bukkit.getPluginManager().registerEvents(
-                new SessionListener(this.checkRegistry, this.profileManager, this.alertService, this.languageManager, this.calibrationManager, this.configManager), this);
+                new SessionListener(this.checkRegistry, this.profileManager, this.alertService, this.languageManager,
+                        this.calibrationManager, this.configManager, this.knockbackTracker), this);
 
         PluginCommand command = getCommand("ac");
         if (command == null) {
@@ -117,6 +131,9 @@ public final class SentinelCorePlugin extends JavaPlugin {
     @Override
     public void onDisable() {
         cancelTasks();
+        if (this.clientBrandTracker != null) {
+            this.clientBrandTracker.unregister();
+        }
         if (this.calibrationManager != null) {
             this.calibrationManager.cancelAll("server shutdown");
         }
@@ -159,6 +176,7 @@ public final class SentinelCorePlugin extends JavaPlugin {
         this.checkRegistry.register(new SpiderCheck(this.configManager));
         this.checkRegistry.register(new JesusCheck(this.configManager));
         this.checkRegistry.register(new FallCheck(this.configManager));
+        this.checkRegistry.register(new KnockbackCheck(this.configManager));
     }
 
     private void scheduleTasks() {

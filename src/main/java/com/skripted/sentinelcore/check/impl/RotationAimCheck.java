@@ -48,6 +48,11 @@ public final class RotationAimCheck extends AbstractEvidenceCheck {
             return CheckOutcome.pass(id());
         }
 
+        if (this.configManager.rotationExemptWhileSwimmingOrClimbing()
+                && (MovementSimulator.isInLiquid(context.player()) || MovementSimulator.isClimbing(context.player()))) {
+            return CheckOutcome.pass(id());
+        }
+
         NumericWindow yawDeltas = context.profile().getRotationYawDeltas();
         NumericWindow pitchDeltas = context.profile().getRotationPitchDeltas();
 
@@ -92,6 +97,14 @@ public final class RotationAimCheck extends AbstractEvidenceCheck {
         }
 
         double evidence = 0.0D;
+        double maxDeltaWeight = this.configManager.rotationMaxDeltaWeight();
+        double quantizationWeight = this.configManager.rotationQuantizationWeight();
+        double expectedStdDevRatio = this.configManager.rotationExpectedStdDevRatio();
+        double smoothnessWeight = this.configManager.rotationSmoothnessWeight();
+        double overHumanizationThreshold = this.configManager.rotationOverHumanizationThreshold();
+        double overHumanizationWeight = this.configManager.rotationOverHumanizationWeight();
+        double expectedMicroRatio = this.configManager.rotationMicroCorrectionExpectedRatio();
+        double microCorrectionWeight = this.configManager.rotationMicroCorrectionWeight();
 
         // 1. Maximum delta violation: rotation exceeding instantaneous human limits
         double maxYaw = maxAbs(yawDeltas, maxYawDelta);
@@ -99,7 +112,7 @@ public final class RotationAimCheck extends AbstractEvidenceCheck {
         if (maxYaw > maxYawDelta || maxPitch > maxPitchDelta) {
             double yawExcess = Math.max(0.0D, (maxYaw - maxYawDelta) / maxYawDelta);
             double pitchExcess = Math.max(0.0D, (maxPitch - maxPitchDelta) / maxPitchDelta);
-            evidence += (yawExcess + pitchExcess) * 2.0D;
+            evidence += (yawExcess + pitchExcess) * maxDeltaWeight;
         }
 
         // Feed samples from currently-unsuspicious players into the global
@@ -125,7 +138,7 @@ public final class RotationAimCheck extends AbstractEvidenceCheck {
             double pitchQuantized = Math.min(1.0D, pitchDeltas.standardDeviation() / Math.max(0.01D, gcdPitch));
             double quantizationRatio = (yawQuantized + pitchQuantized) / 2.0D;
             if (quantizationRatio > maxQuantizationRatio) {
-                evidence += (quantizationRatio - maxQuantizationRatio) * 3.0D;
+                evidence += (quantizationRatio - maxQuantizationRatio) * quantizationWeight;
             }
         }
 
@@ -133,33 +146,32 @@ public final class RotationAimCheck extends AbstractEvidenceCheck {
         //    observed mean) and too-random (high kurtosis, suggesting over-humanization)
         double yawStdDev = yawDeltas.standardDeviation();
         double pitchStdDev = pitchDeltas.standardDeviation();
-        double expectedStdDevYaw = meanYaw * 0.35D;
-        double expectedStdDevPitch = meanPitch * 0.35D;
+        double expectedStdDevYaw = meanYaw * expectedStdDevRatio;
+        double expectedStdDevPitch = meanPitch * expectedStdDevRatio;
 
         if (yawStdDev < expectedStdDevYaw * 0.5D && pitchStdDev < expectedStdDevPitch * 0.5D
                 && meanYaw > minMeanDelta && meanPitch > minMeanDelta) {
             double smoothnessAnomaly = 1.0D - (yawStdDev + pitchStdDev) / (expectedStdDevYaw + expectedStdDevPitch);
-            evidence += smoothnessAnomaly * 2.0D;
+            evidence += smoothnessAnomaly * smoothnessWeight;
         }
 
         // 4. Over-humanization: if variance is too high relative to the mean,
         //    the player may be injecting artificial noise to avoid detection.
-        if (yawStdDev > meanYaw * 1.5D && meanYaw > minMeanDelta) {
-            double overHumanization = Math.min(1.0D, (yawStdDev / meanYaw - 1.5D) / 2.0D);
-            evidence += overHumanization * 1.5D;
+        if (yawStdDev > meanYaw * overHumanizationThreshold && meanYaw > minMeanDelta) {
+            double overHumanization = Math.min(1.0D, (yawStdDev / meanYaw - overHumanizationThreshold) / 2.0D);
+            evidence += overHumanization * overHumanizationWeight;
         }
-        if (pitchStdDev > meanPitch * 1.5D && meanPitch > minMeanDelta) {
-            double overHumanization = Math.min(1.0D, (pitchStdDev / meanPitch - 1.5D) / 2.0D);
-            evidence += overHumanization * 1.5D;
+        if (pitchStdDev > meanPitch * overHumanizationThreshold && meanPitch > minMeanDelta) {
+            double overHumanization = Math.min(1.0D, (pitchStdDev / meanPitch - overHumanizationThreshold) / 2.0D);
+            evidence += overHumanization * overHumanizationWeight;
         }
 
         // 5. Micro-correction pattern: humans make small corrective adjustments;
         //    their absence (too few micro-corrections) or perfect periodicity
         //    suggests automation.
         double microCorrectionRatio = microCorrectionRatio(yawDeltas, meanYaw);
-        double expectedMicroRatio = 0.15D;
         if (microCorrectionRatio < expectedMicroRatio * 0.3D) {
-            evidence += (expectedMicroRatio - microCorrectionRatio) * 2.0D;
+            evidence += (expectedMicroRatio - microCorrectionRatio) * microCorrectionWeight;
         }
 
         if (evidence <= 0.0D) {

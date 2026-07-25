@@ -110,6 +110,11 @@ public final class GlobalCalibrationService {
         if (!this.configManager.calibrationEnabled()) {
             return;
         }
+        long now = System.currentTimeMillis();
+        long maxAge = this.configManager.calibrationSampleMaxAgeMillis();
+        for (PopulationWindow window : this.populations.values()) {
+            window.purgeExpired(now, maxAge);
+        }
         boolean changed = false;
         for (CalibrationKey key : CalibrationKey.values()) {
             changed |= recalculateGlobal(key);

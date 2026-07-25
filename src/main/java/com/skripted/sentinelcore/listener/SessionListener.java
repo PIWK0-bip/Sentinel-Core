@@ -3,6 +3,7 @@ package com.skripted.sentinelcore.listener;
 import com.skripted.sentinelcore.alert.AlertService;
 import com.skripted.sentinelcore.calibration.ActiveCalibrationManager;
 import com.skripted.sentinelcore.check.CheckRegistry;
+import com.skripted.sentinelcore.knockback.KnockbackTracker;
 import com.skripted.sentinelcore.language.LanguageManager;
 import com.skripted.sentinelcore.profile.ProfileManager;
 import org.bukkit.event.EventHandler;
@@ -21,6 +22,11 @@ import org.bukkit.event.player.PlayerTeleportEvent;
  * vertical-motion checks see is measured against the pre-teleport location and gets
  * misread as an impossible jump in speed or altitude. This was a leading cause of
  * checks flagging legitimate actions as prediction errors.</p>
+ *
+ * <p>The same teleport/respawn discontinuity would corrupt an in-flight knockback
+ * measurement (the accumulated displacement would include the teleport itself), so
+ * any pending {@link KnockbackTracker} state for the player is dropped rather than
+ * scored.</p>
  */
 public final class SessionListener implements Listener {
     private final CheckRegistry checkRegistry;
@@ -29,28 +35,43 @@ public final class SessionListener implements Listener {
     private final LanguageManager languageManager;
     private final ActiveCalibrationManager calibrationManager;
     private final com.skripted.sentinelcore.config.ConfigManager configManager;
+    private final KnockbackTracker knockbackTracker;
 
     public SessionListener(CheckRegistry checkRegistry, ProfileManager profileManager, AlertService alertService,
                            LanguageManager languageManager, ActiveCalibrationManager calibrationManager,
                            com.skripted.sentinelcore.config.ConfigManager configManager) {
+        this(checkRegistry, profileManager, alertService, languageManager, calibrationManager, configManager, null);
+    }
+
+    public SessionListener(CheckRegistry checkRegistry, ProfileManager profileManager, AlertService alertService,
+                           LanguageManager languageManager, ActiveCalibrationManager calibrationManager,
+                           com.skripted.sentinelcore.config.ConfigManager configManager,
+                           KnockbackTracker knockbackTracker) {
         this.checkRegistry = checkRegistry;
         this.profileManager = profileManager;
         this.alertService = alertService;
         this.languageManager = languageManager;
         this.calibrationManager = calibrationManager;
         this.configManager = configManager;
+        this.knockbackTracker = knockbackTracker;
     }
 
     @EventHandler(ignoreCancelled = true)
     public void onTeleport(PlayerTeleportEvent event) {
         this.profileManager.getOrCreate(event.getPlayer().getUniqueId())
                 .exemptFor(this.configManager.movementEnvironmentExemptionMillis());
+        if (this.knockbackTracker != null) {
+            this.knockbackTracker.removePlayer(event.getPlayer().getUniqueId());
+        }
     }
 
     @EventHandler
     public void onRespawn(PlayerRespawnEvent event) {
         this.profileManager.getOrCreate(event.getPlayer().getUniqueId())
                 .exemptFor(this.configManager.movementEnvironmentExemptionMillis());
+        if (this.knockbackTracker != null) {
+            this.knockbackTracker.removePlayer(event.getPlayer().getUniqueId());
+        }
     }
 
     @EventHandler
@@ -61,5 +82,8 @@ public final class SessionListener implements Listener {
         this.alertService.removeAlertRecipient(playerId);
         this.languageManager.removePlayer(playerId);
         this.calibrationManager.removePlayer(playerId);
+        if (this.knockbackTracker != null) {
+            this.knockbackTracker.removePlayer(playerId);
+        }
     }
 }

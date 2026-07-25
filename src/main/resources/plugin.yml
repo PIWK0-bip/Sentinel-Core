@@ -1,5 +1,5 @@
 name: SentinelCore
-version: 1.2.1
+version: 1.2.3
 main: com.skripted.sentinelcore.SentinelCorePlugin
 api-version: '1.17'
 description: Adaptive confidence-based anti-cheat foundation for Paper, Purpur, Spigot, and Bukkit servers (1.17.x-1.21.x).
