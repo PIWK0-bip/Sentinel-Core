@@ -13,7 +13,7 @@ SentinelCore is a Paper anti-cheat foundation maintained by Skripted. It applies
 - Player profile windows for movement, click, and reach history.
 - Automatic safety exemptions for low TPS, teleports, respawns, vehicles, bypasses, and desynchronization-prone movement gaps.
 - Staff alerts, compact alert history, live profile GUI, and administrative commands.
-- Paper API implementation without NMS or ProtocolLib.
+- Paper API implementation without NMS; raw packet-level movement analysis via PacketEvents.
 
 ## Architecture
 

@@ -889,7 +889,7 @@ public final class ConfigManager {
     }
 
     /**
-     * How long to wait for the sync round-trip (ProtocolLib keepalive echo) before
+     * How long to wait for the sync round-trip (PacketEvents ping/pong echo) before
      * giving up on a pending knockback and discarding it unmeasured, rather than
      * risk opening the window against packets that were already in flight.
      */

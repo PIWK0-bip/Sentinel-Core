@@ -1,17 +1,17 @@
 package com.skripted.sentinelcore.calibration.ui;
 
-import com.comphenix.protocol.PacketType;
-import com.comphenix.protocol.ProtocolLibrary;
-import com.comphenix.protocol.ProtocolManager;
-import com.comphenix.protocol.events.PacketContainer;
+import com.github.retrooper.packetevents.PacketEvents;
+import com.github.retrooper.packetevents.protocol.item.ItemStack;
+import com.github.retrooper.packetevents.protocol.player.User;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSetSlot;
 import com.skripted.sentinelcore.SentinelCorePlugin;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
-import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.Damageable;
 import org.bukkit.inventory.meta.ItemMeta;
-import org.bukkit.plugin.Plugin;
 import org.bukkit.scheduler.BukkitTask;
+
+import io.github.retrooper.packetevents.util.SpigotConversionUtil;
 
 import java.util.Map;
 import java.util.UUID;
@@ -24,14 +24,14 @@ import java.util.logging.Level;
  * touching the player's real inventory.
  *
  * <p>This is implemented as raw {@code SET_SLOT} packets sent directly to
- * the client via ProtocolLib. The server-side inventory is never modified,
+ * the client via PacketEvents. The server-side inventory is never modified,
  * so there is zero duplication risk: a relog, world change, or plugin
  * restart simply stops the packet stream and the client's next legitimate
  * inventory sync (which Bukkit sends automatically) wipes the fake item.</p>
  *
- * <p>If ProtocolLib is not installed, this degrades gracefully: calibration
- * still runs correctly, it simply has no visual timer. This is checked once
- * at construction via {@link #isAvailable()}.</p>
+ * <p>If PacketEvents is not installed/initialized, this degrades gracefully:
+ * calibration still runs correctly, it simply has no visual timer. This is
+ * checked once at construction via {@link #isAvailable()}.</p>
  */
 public final class HotbarPacketUI {
 
@@ -45,7 +45,6 @@ public final class HotbarPacketUI {
     private static final int PLAYER_INVENTORY_WINDOW_ID = 0;
 
     private final SentinelCorePlugin plugin;
-    private final ProtocolManager protocolManager;
     private final boolean available;
 
     private final Map<UUID, BukkitTask> activeTimers = new ConcurrentHashMap<>();
@@ -54,27 +53,17 @@ public final class HotbarPacketUI {
     public HotbarPacketUI(SentinelCorePlugin plugin) {
         this.plugin = plugin;
 
-        ProtocolManager manager;
         boolean ok;
         try {
-            Plugin protocolLib = plugin.getServer().getPluginManager().getPlugin("ProtocolLib");
-            if (protocolLib != null && protocolLib.isEnabled()) {
-                manager = ProtocolLibrary.getProtocolManager();
-                ok = true;
-            } else {
-                manager = null;
-                ok = false;
-            }
+            ok = PacketEvents.getAPI() != null && PacketEvents.getAPI().isInitialized();
         } catch (Throwable t) {
-            // ProtocolLib jar not present on the classpath at all.
-            manager = null;
+            // PacketEvents jar not present on the classpath at all.
             ok = false;
         }
-        this.protocolManager = manager;
         this.available = ok;
 
         if (!this.available) {
-            plugin.getLogger().warning("ProtocolLib not found - calibration hotbar durability timer disabled "
+            plugin.getLogger().warning("PacketEvents not found - calibration hotbar durability timer disabled "
                     + "(calibration itself is unaffected).");
         }
     }
@@ -138,7 +127,7 @@ public final class HotbarPacketUI {
     /** Builds and sends the fake, damage-scaled item for the given remaining seconds. */
     private void sendFakeItem(Player player, int secondsLeft) {
         try {
-            ItemStack fake = new ItemStack(Material.IRON_HOE); // any damageable, hoe reads clearly at small icon size
+            org.bukkit.inventory.ItemStack fake = new org.bukkit.inventory.ItemStack(Material.IRON_HOE); // any damageable, hoe reads clearly at small icon size
             ItemMeta meta = fake.getItemMeta();
             if (meta instanceof Damageable damageable) {
                 int maxDurability = fake.getType().getMaxDurability();
@@ -150,13 +139,14 @@ public final class HotbarPacketUI {
             meta.setUnbreakable(false);
             fake.setItemMeta(meta);
 
-            PacketContainer packet = this.protocolManager.createPacket(PacketType.Play.Server.SET_SLOT);
-            packet.getIntegers().write(0, PLAYER_INVENTORY_WINDOW_ID);
-            packet.getIntegers().write(1, 0); // state id; ProtocolLib back-fills a safe default on most 1.21 builds
-            packet.getIntegers().write(2, HOTBAR_SLOT);
-            packet.getItemModifier().write(0, fake);
-
-            this.protocolManager.sendServerPacket(player, packet);
+            ItemStack peItem = SpigotConversionUtil.fromBukkitItemStack(fake);
+            User user = PacketEvents.getAPI().getPlayerManager().getUser(player);
+            // stateId 0 - the client accepts any stale state id here since this packet is
+            // immediately superseded by the next real inventory sync (see stop()); it is
+            // never used to justify a click/transaction, only to draw the fake icon.
+            WrapperPlayServerSetSlot packet = new WrapperPlayServerSetSlot(
+                    PLAYER_INVENTORY_WINDOW_ID, 0, HOTBAR_SLOT, peItem);
+            PacketEvents.getAPI().getPlayerManager().sendPacket(user, packet);
         } catch (Exception e) {
             this.plugin.getLogger().log(Level.WARNING, "Failed to send calibration hotbar packet to "
                     + player.getName(), e);

@@ -1,11 +1,14 @@
 package com.skripted.sentinelcore.profile;
 
+import com.skripted.sentinelcore.packet.RawMovementState;
 import lombok.Getter;
 import org.bukkit.Location;
 import org.bukkit.util.Vector;
 
 import java.util.Set;
 import java.util.UUID;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
  * Main-thread player session state used by checks. Histories are fixed-size
@@ -30,6 +33,12 @@ public final class PlayerProfile {
     private final NumericWindow rotationPitchDeltas = new NumericWindow(ROTATION_HISTORY_CAPACITY);
     private final NumericWindow timerRatios = new NumericWindow(TIMER_HISTORY_CAPACITY);
     private final Set<String> disabledChecks = new java.util.HashSet<>();
+    // Written on the Netty decode thread (PacketMovementListener), drained on the main
+    // thread once per tick by the movement prediction engine. ConcurrentLinkedQueue is
+    // lock-free for this single-producer/single-consumer-per-player pattern and needs no
+    // external synchronization here.
+    private final Queue<RawMovementState> pendingRawMovement = new ConcurrentLinkedQueue<>();
+    private static final int MAX_PENDING_RAW_MOVEMENT = 40;
 
     private boolean alertsEnabled;
     private boolean debugEnabled;
@@ -404,5 +413,35 @@ public final class PlayerProfile {
         this.lastIceContactMillis = 0L;
         this.lastSprintJumpMillis = 0L;
         this.lastObservedPingMillis = -1;
+    }
+
+    /**
+     * Called from the Netty decode thread only ({@code PacketMovementListener}).
+     * Bounds the queue defensively: if a check stops draining (bug, disabled
+     * check, exception loop) this caps memory instead of growing unbounded
+     * for the life of the session, at the cost of silently dropping the
+     * oldest unread samples once the cap is hit.
+     */
+    public void enqueueRawMovement(RawMovementState state) {
+        this.pendingRawMovement.add(state);
+        while (this.pendingRawMovement.size() > MAX_PENDING_RAW_MOVEMENT) {
+            this.pendingRawMovement.poll();
+        }
+    }
+
+    /**
+     * Called from the main thread only. Removes and returns the oldest
+     * unread raw packet, or {@code null} if none are pending. The prediction
+     * engine should drain this fully, in order, once per tick - packets can
+     * legitimately arrive in bursts (e.g. after a lag spike), and skipping
+     * straight to the newest one would silently discard the exact
+     * intermediate positions a flight/speed check needs to validate.
+     */
+    public RawMovementState pollRawMovement() {
+        return this.pendingRawMovement.poll();
+    }
+
+    public boolean hasPendingRawMovement() {
+        return !this.pendingRawMovement.isEmpty();
     }
 }

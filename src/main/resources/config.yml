@@ -217,14 +217,14 @@ checks:
     micro-correction-weight: 2.0
 
   # Anti-Knockback: detects a client reducing or canceling the recoil the server
-  # applied after a melee hit. Requires ProtocolLib for precise packet-confirmed
+  # applied after a melee hit. Requires PacketEvents for precise packet-confirmed
   # synchronization; without it, this falls back to a fixed ping-derived delay
   # (still functional, just less precise under jitter). See KnockbackSyncService.
   knockback:
     enabled: true
     # How many post-sync ticks of movement are accumulated before scoring (1-3).
     sync-window-ticks: 3
-    # Max wait for the ProtocolLib keepalive echo before discarding the sample
+    # Max wait for the PacketEvents ping/pong echo before discarding the sample
     # unmeasured rather than risk counting in-flight packets.
     sync-timeout-ms: 300
     # Knockback below this horizontal magnitude is ignored entirely.

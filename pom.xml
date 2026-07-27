@@ -56,8 +56,8 @@
             <url>https://jitpack.io</url>
         </repository>
         <repository>
-            <id>dmulloy2-repo</id>
-            <url>https://repo.dmulloy2.net/repository/maven-public/</url>
+            <id>codemc-repo</id>
+            <url>https://repo.codemc.io/repository/maven-public/</url>
         </repository>
     </repositories>
 
@@ -99,11 +99,11 @@
             <version>3.4.1</version>
             <scope>compile</scope>
         </dependency>
-        <!-- Optional soft-dependency: used only if the server also has ProtocolLib installed -->
+        <!-- Optional soft-dependency: used only if the server also has packetevents installed -->
         <dependency>
-            <groupId>com.comphenix.protocol</groupId>
-            <artifactId>ProtocolLib</artifactId>
-            <version>5.3.0</version>
+            <groupId>com.github.retrooper</groupId>
+            <artifactId>packetevents-spigot</artifactId>
+            <version>2.7.0</version>
             <scope>provided</scope>
         </dependency>
     </dependencies>

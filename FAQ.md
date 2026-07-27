@@ -4,9 +4,9 @@
 
 No. The current punishment service emits staff alerts after accumulated confidence and violation thresholds are met. It does not kick, ban, or otherwise punish players.
 
-## Does SentinelCore require ProtocolLib?
+## Does SentinelCore require PacketEvents?
 
-No. SentinelCore currently uses Paper events and Paper APIs only.
+No, it's a soft dependency. SentinelCore's movement analysis and knockback sync run on raw packets via PacketEvents; if it isn't installed, those features degrade gracefully (movement analysis is disabled, knockback sync falls back to a fixed ping-derived delay) while the rest of the plugin continues to run on Paper events and Paper APIs.
 
 ## Which Minecraft and Java versions are required?
 
@@ -27,3 +27,4 @@ Grant the player `sentinelcore.bypass`, or use `/ac bypass <player>` as an admin
 ## Can I reload the configuration?
 
 Yes. Run `/ac reload`. This reloads the configuration and re-enables registered checks.
+

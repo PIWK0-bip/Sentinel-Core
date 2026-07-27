@@ -32,9 +32,11 @@ import com.skripted.sentinelcore.knockback.KnockbackTracker;
 import com.skripted.sentinelcore.language.LanguageManager;
 import com.skripted.sentinelcore.listener.DetectionListener;
 import com.skripted.sentinelcore.listener.SessionListener;
+import com.skripted.sentinelcore.packet.PacketMovementListener;
 import com.skripted.sentinelcore.profile.ProfileManager;
 import com.skripted.sentinelcore.punishment.PunishmentService;
 import lombok.Getter;
+import com.github.retrooper.packetevents.PacketEvents;
 import org.bukkit.Bukkit;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -60,6 +62,7 @@ public final class SentinelCorePlugin extends JavaPlugin {
     private CalibrationAuditLog auditLog;
     private KnockbackTracker knockbackTracker;
     private KnockbackSyncService knockbackSyncService;
+    private PacketMovementListener packetMovementListener;
     private ClientBrandTracker clientBrandTracker;
     private com.skripted.sentinelcore.logging.ViolationFileLogger violationFileLogger;
     private BukkitTask maintenanceTask;
@@ -109,6 +112,20 @@ public final class SentinelCorePlugin extends JavaPlugin {
         this.clientBrandTracker = new ClientBrandTracker(this, this.profileManager);
         this.clientBrandTracker.register();
 
+        boolean packetEventsReady;
+        try {
+            packetEventsReady = PacketEvents.getAPI() != null && PacketEvents.getAPI().isInitialized();
+        } catch (Throwable t) {
+            // packetevents jar not present on the classpath at all.
+            packetEventsReady = false;
+        }
+        if (packetEventsReady) {
+            this.packetMovementListener = new PacketMovementListener(this.profileManager);
+            PacketEvents.getAPI().getEventManager().registerListener(this.packetMovementListener);
+        } else {
+            getLogger().warning("packetevents not found - packet movement analysis is disabled.");
+        }
+
         this.profileGui = new ProfileGui(this.profileManager);
         Bukkit.getPluginManager().registerEvents(
                 new DetectionListener(this.checkRegistry, this.profileManager, this.configManager,
@@ -137,6 +154,16 @@ public final class SentinelCorePlugin extends JavaPlugin {
         cancelTasks();
         if (this.clientBrandTracker != null) {
             this.clientBrandTracker.unregister();
+        }
+        if (this.packetMovementListener != null) {
+            try {
+                if (PacketEvents.getAPI() != null && PacketEvents.getAPI().isInitialized()) {
+                    PacketEvents.getAPI().getEventManager().unregisterListener(this.packetMovementListener);
+                }
+            } catch (Throwable t) {
+                // packetevents already unloaded/shutting down - nothing left to unregister from.
+            }
+            this.packetMovementListener = null;
         }
         if (this.calibrationManager != null) {
             this.calibrationManager.cancelAll("server shutdown");

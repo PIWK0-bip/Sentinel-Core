@@ -271,7 +271,7 @@ public final class DetectionListener implements Listener {
             if (this.knockbackSyncService != null && this.knockbackSyncService.isAvailable()) {
                 this.knockbackSyncService.sendSync(player);
             } else {
-                // No packet-confirmed sync available (ProtocolLib not installed) - open the
+                // No packet-confirmed sync available (packetevents not installed) - open the
                 // window immediately rather than never measuring this hit at all. Less precise
                 // against in-flight packets, but still functional.
                 this.knockbackTracker.openWindow(player.getUniqueId(), now);

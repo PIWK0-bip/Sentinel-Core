@@ -82,7 +82,7 @@ public final class KnockbackTracker {
 
         if (!candidate.windowOpen) {
             if (now - candidate.registeredAtMillis > this.configManager.knockbackSyncTimeoutMillis()) {
-                // Sync round-trip never came back (ProtocolLib absent and no fallback was wired,
+                // Sync round-trip never came back (packetevents absent and no fallback was wired,
                 // or the echo was lost) - discard rather than risk measuring against packets that
                 // were already in flight before the knockback was even sent.
                 this.pending.remove(playerId);
