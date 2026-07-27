@@ -12,44 +12,35 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Detects sustained unauthorised air movement — players who remain airborne
- * for longer than legitimate jump/fall mechanics permit, or who maintain
- * altitude without descending (hovering).
+ * Flight module: detects sustained unauthorised air movement via two independent
+ * vectors that both feed the same VL buffer (see {@link AbstractEvidenceCheck}).
  *
- * <p>A legitimate airborne player follows a parabolic trajectory: upward
- * velocity from a jump decays to zero at the apex, then accelerates downward
- * due to gravity. Hacks that grant creative-flight-like movement produce
- * near-zero vertical deltas for extended periods or never descend at all.
- * This check tracks consecutive airborne ticks and flags anomalies when the
- * player stays aloft without a valid flight mechanic active.</p>
+ * <ol>
+ *   <li><b>Hover</b> — the client stays airborne with {@code |ΔY| ≈ 0} for more than
+ *   {@link ConfigManager#flightHoverTicks()} consecutive ticks. A legitimate airborne
+ *   player is always under gravity: rising decelerates, falling accelerates. Near-zero
+ *   delta for several ticks straight, with no ladder/web/water/vehicle underneath, is
+ *   not reachable through vanilla physics.</li>
+ *   <li><b>MotionY curve mismatch</b> — for an airborne player, vanilla applies
+ *   {@code vY(t) = (vY(t-1) - 0.08) * 0.98} every tick (gravity, then drag). If the
+ *   observed ΔY departs from that projection by more than
+ *   {@link ConfigManager#flightMotionTolerance()} and the player has no active upward
+ *   impulse (recent server-issued velocity), the client is overriding its own vertical
+ *   physics — the signature of a Fly/GroundSpoof-adjacent hack that fakes a legal-looking
+ *   trajectory instead of holding altitude outright.</li>
+ * </ol>
  *
- * <p>Purely horizontal flight (speed) is handled by
- * {@link MovementEnvelopeCheck}. Vertical ascent anomalies are handled by
- * {@link VerticalMotionCheck}. This check specifically targets sustained
- * altitude maintenance — the "hover" pattern.</p>
+ * <p>Every server-authoritative flight mechanic (creative/spectator flight, Elytra glide,
+ * Riptide, vehicles, fluid) and every temporary physics-altering effect (Levitation,
+ * Slow Falling) is exempted outright. Explosion/knockback recoil, slime block and bed
+ * bounces, Wind Charge impulses, and vehicle-exit/teleport discontinuities are exempted
+ * via the shared {@code PlayerProfile} vertical-grace window rather than being permanently
+ * ignored, so strict scoring resumes automatically once the grace period lapses.</p>
+ *
+ * <p>Ground-truth ({@code onGround} vs. physical AABB contact) is scored separately by
+ * {@link GroundSpoofCheck} — this check only concerns itself with vertical speed.</p>
  */
 public final class FlightCheck extends AbstractEvidenceCheck {
-
-    /** Minimum consecutive airborne ticks before any evidence is produced. */
-    private static final int MINIMUM_AIRBORNE_TICKS = 30;
-
-    /** After this many airborne ticks, any player still aloft is suspicious. */
-    private static final int MAXIMUM_AIRBORNE_TICKS = 80;
-
-    /**
-     * Vertical delta magnitude below which the player is considered to be
-     * maintaining altitude (neither rising nor falling meaningfully).
-     */
-    private static final double HOVER_THRESHOLD = 0.005D;
-
-    /** Minimum hovering ticks before the hover sub-vector triggers evidence. */
-    private static final int MINIMUM_HOVER_TICKS = 12;
-
-    /** Evidence scale when hovering is detected. */
-    private static final double HOVER_EVIDENCE_SCALE = 2.0D;
-
-    /** Evidence scale when total airtime exceeds the maximum. */
-    private static final double AIRTIME_EVIDENCE_SCALE = 3.0D;
 
     private final Map<UUID, FlightSession> sessions = new ConcurrentHashMap<>();
 
@@ -75,79 +66,143 @@ public final class FlightCheck extends AbstractEvidenceCheck {
 
         UUID playerId = context.player().getUniqueId();
 
-        // Exempt all server-authoritative flight mechanics
+        // Exempt all server-authoritative flight mechanics.
         if (vertical.flying() || vertical.gliding() || vertical.riptiding()
                 || vertical.insideVehicle() || vertical.inFluid()) {
             resetSession(playerId);
             return CheckOutcome.pass(id());
         }
 
-        // Exempt levitation and slow falling — these modify vertical motion
-        // in ways that would otherwise look like hovering.
+        // Exempt levitation and slow falling - these modify vertical motion in ways
+        // that would otherwise look like hovering or a physics-curve mismatch.
         if (hasLevitation(context) || hasSlowFalling(context)) {
             resetSession(playerId);
             return CheckOutcome.pass(id());
         }
 
-        // Exemption window (post-velocity, post-rubberband) — let the player
-        // settle before we start tracking airtime.
-        if (context.exempt()) {
-            resetSession(playerId);
+        // Grace window: explosion/knockback, slime/bed bounce, Wind Charge, or a recent
+        // vehicle-exit/teleport. Suspends strict scoring without discarding airtime
+        // tracking outright, so a hover that starts the instant grace lapses is still caught.
+        if (context.exempt() || vertical.hasVerticalGrace()) {
             return CheckOutcome.pass(id());
         }
 
-        // If the player is on ground, reset tracking — a new airborne phase
-        // may begin on the next tick.
+        // On ground - a new airborne phase may begin next tick.
         if (vertical.onGround()) {
             resetSession(playerId);
             return CheckOutcome.pass(id());
         }
 
-        // Player is airborne — update the session
         FlightSession session = this.sessions.computeIfAbsent(playerId, ignored -> new FlightSession());
         session.airTicks++;
 
-        double absVerticalDelta = Math.abs(vertical.verticalDelta());
-        if (absVerticalDelta < HOVER_THRESHOLD) {
-            session.hoverTicks++;
-        } else if (vertical.verticalDelta() < -0.15D) {
-            // Player is descending at a meaningful rate — reset hover counter
-            // since they're clearly subject to gravity. This prevents false
-            // positives from players who jump, then fall, then hit ground late.
-            session.hoverTicks = Math.max(0, session.hoverTicks - 2);
-        } else if (vertical.verticalDelta() > 0.0D) {
-            // Ascending — not hovering. Could be a jump, velocity, or climb.
-            // Don't reset hover but don't increment it either.
+        CheckOutcome hoverOutcome = evaluateHover(context, vertical, session);
+        if (hoverOutcome != null) {
+            return hoverOutcome;
         }
 
-        if (session.airTicks < MINIMUM_AIRBORNE_TICKS) {
+        return evaluateMotionCurve(context, vertical, session);
+    }
+
+    /**
+     * Vector 1 - Hover: {@code onGround = false} for more than the configured number of
+     * consecutive ticks while {@code ΔY ≈ 0} and the player isn't on a ladder/web/in water.
+     */
+    private CheckOutcome evaluateHover(PlayerContext context, VerticalMotionSample vertical, FlightSession session) {
+        double absVerticalDelta = Math.abs(vertical.verticalDelta());
+
+        if (vertical.touchingLadderOrWebOrWater()) {
+            session.hoverTicks = 0;
+            return null;
+        }
+
+        if (absVerticalDelta <= this.configManager.flightHoverThreshold()) {
+            session.hoverTicks++;
+        } else if (vertical.verticalDelta() < -0.15D) {
+            // Falling at a meaningful rate - clearly still under gravity. Decay rather
+            // than hard-reset so a brief real descent between two hover phases doesn't
+            // erase all prior evidence.
+            session.hoverTicks = Math.max(0, session.hoverTicks - 2);
+        }
+
+        int hoverTickThreshold = this.configManager.flightHoverTicks();
+        if (session.hoverTicks < hoverTickThreshold) {
+            return null;
+        }
+
+        double excessTicks = session.hoverTicks - hoverTickThreshold + 1;
+        double evidence = Math.min(10.0D, excessTicks * this.configManager.flightHoverEvidenceScale());
+        String detail = String.format("hover=%d/%d airTicks delta=%.4f", session.hoverTicks, session.airTicks, vertical.verticalDelta());
+        return new CheckOutcome(id(), evidence, true, true, detail);
+    }
+
+    /**
+     * Vector 2 - MotionY curve mismatch: compares the observed ΔY against vanilla's
+     * {@code vY(t) = (vY(t-1) - 0.08) * 0.98} projection. Any recent server-issued upward
+     * velocity (jump assist, launch pad plugins, etc.) is treated as a legitimate impulse
+     * and skips this tick rather than flagging a projection the server itself invalidated.
+     */
+    private CheckOutcome evaluateMotionCurve(PlayerContext context, VerticalMotionSample vertical, FlightSession session) {
+        long velocityWindow = this.configManager.movementVelocityWindowMillis();
+        double issuedVelocity = context.profile().recentVerticalVelocity(vertical.timestamp(), velocityWindow);
+        boolean hasActiveUpImpulse = issuedVelocity > 0.08D;
+        if (hasActiveUpImpulse) {
+            // Fixed: this return value becomes evaluate()'s own return value (see the final
+            // "return evaluateMotionCurve(...)" line above) - unlike evaluateHover()'s null,
+            // which is just an internal "check the other vector" signal consumed locally,
+            // this null was propagating all the way up to AbstractEvidenceCheck.handle(),
+            // which unconditionally calls outcome.evidence() on it -> NullPointerException
+            // on effectively every "nothing to report" tick.
             return CheckOutcome.pass(id());
         }
 
-        double evidence;
-        String detail;
-
-        // Vector 1: Hover detection — player maintains near-constant altitude
-        // while airborne for many ticks.
-        if (session.hoverTicks >= MINIMUM_HOVER_TICKS
-                && (double) session.hoverTicks / session.airTicks > 0.35D) {
-            evidence = Math.min(10.0D, ((double) session.hoverTicks / MINIMUM_HOVER_TICKS) * HOVER_EVIDENCE_SCALE);
-            detail = String.format("hover=%d/%d ticks delta=%.4f",
-                    session.hoverTicks, session.airTicks, vertical.verticalDelta());
-            return new CheckOutcome(id(), evidence, true, true, detail);
+        double expected = (vertical.lastVerticalDelta() - 0.08D) * 0.98D;
+        double deviation = Math.abs(vertical.verticalDelta() - expected);
+        double tolerance = this.configManager.flightMotionTolerance();
+        if (deviation <= tolerance) {
+            return CheckOutcome.pass(id());
         }
 
-        // Vector 2: Extreme airtime — player has been airborne far longer than
-        // any legitimate jump/fall cycle permits.
-        if (session.airTicks >= MAXIMUM_AIRBORNE_TICKS) {
-            double excess = (double) (session.airTicks - MAXIMUM_AIRBORNE_TICKS) / MAXIMUM_AIRBORNE_TICKS;
-            evidence = Math.min(10.0D, excess * AIRTIME_EVIDENCE_SCALE + 1.0D);
-            detail = String.format("airtime=%d ticks hover=%d delta=%.4f",
-                    session.airTicks, session.hoverTicks, vertical.verticalDelta());
-            return new CheckOutcome(id(), evidence, true, true, detail);
+        session.motionMismatchTicks++;
+        if (session.motionMismatchTicks < this.configManager.flightMotionMinimumSamples()) {
+            return CheckOutcome.pass(id());
         }
 
-        return CheckOutcome.pass(id());
+        double evidence = Math.min(10.0D, (deviation - tolerance) / Math.max(0.001D, tolerance)
+                * this.configManager.flightMotionEvidenceScale());
+        String detail = String.format(
+                "expectedDy=%.4f actualDy=%.4f lastDy=%.4f deviation=%.4f mismatchTicks=%d",
+                expected, vertical.verticalDelta(), vertical.lastVerticalDelta(), deviation, session.motionMismatchTicks
+        );
+        return new CheckOutcome(id(), evidence, true, true, detail);
+    }
+
+    @Override
+    protected double cancelConfidence() {
+        return this.configManager.flightCancelConfidence();
+    }
+
+    @Override
+    protected double cancelViolations() {
+        // Rule 4 (VL buffer): a one-time lag-induced micro-jump must not immediately
+        // reset the player - only sustained, confirmed inconsistency past this VL
+        // threshold triggers a position correction back to the safe ground location.
+        return this.configManager.flightCorrectionViolations();
+    }
+
+    @Override
+    protected double alertConfidence() {
+        return this.configManager.flightAlertConfidence();
+    }
+
+    @Override
+    protected double alertViolations() {
+        return this.configManager.flightAlertViolations();
+    }
+
+    @Override
+    protected int minConsecutiveFlags() {
+        return this.configManager.flightMinConsecutiveFlags();
     }
 
     private void resetSession(UUID playerId) {
@@ -155,7 +210,14 @@ public final class FlightCheck extends AbstractEvidenceCheck {
         if (session != null) {
             session.airTicks = 0;
             session.hoverTicks = 0;
+            session.motionMismatchTicks = 0;
         }
+    }
+
+    @Override
+    public void removePlayer(UUID playerId) {
+        super.removePlayer(playerId);
+        this.sessions.remove(playerId);
     }
 
     private static boolean hasLevitation(PlayerContext context) {
@@ -169,5 +231,6 @@ public final class FlightCheck extends AbstractEvidenceCheck {
     private static final class FlightSession {
         int airTicks;
         int hoverTicks;
+        int motionMismatchTicks;
     }
 }

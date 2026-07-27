@@ -1,12 +1,13 @@
 language:
   selected: '&aLanguage set to &f{language}&a.'
 commands:
-  usage: '&7Usage: &f/ac [profile|alerts|debug|reload|check|logs|bypass|language]'
+  usage: '&7Usage: &f/ac [profile|alerts|debug|reload|check|logs|bypass|language|calibration|calibrate]'
+  language-usage: '&7Usage: &f/ac language <language>'
 errors:
   no-permission: '&cYou do not have permission to do that.'
   players-only: '&cOnly players can use this command.'
   player-not-found: '&cThat player is not online.'
-  unsupported-language: '&cUnsupported language.'
+  unsupported-language: '&cUnsupported language. Available: &f{available}'
 success:
   alerts-enabled: '&aStaff alerts enabled.'
   alerts-disabled: '&eStaff alerts disabled.'

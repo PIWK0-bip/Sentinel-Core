@@ -40,6 +40,8 @@ public final class ConfigManager {
     private long cachedMovementRubberbandCooldownMillis;
     private long cachedMovementEnvironmentExemptionMillis;
     private double cachedReachBase;
+    private double cachedReachHardCap;
+    private double cachedBlockReachBase;
     private double cachedLatencyCompensationPerMillisecond;
     private int cachedMaximumCompensatedPingMillis;
 
@@ -65,7 +67,9 @@ public final class ConfigManager {
         this.cachedMaximumMovementTickMultiplier = this.configuration.getDouble("general.maximum-movement-tick-multiplier", 3.0D);
         this.cachedMovementRubberbandCooldownMillis = this.configuration.getLong("checks.movement.rubberband-cooldown-ms", 1_500L);
         this.cachedMovementEnvironmentExemptionMillis = this.configuration.getLong("checks.movement.environment-exemption-ms", 750L);
-        this.cachedReachBase = this.configuration.getDouble("checks.reach.base-reach", 3.05D);
+        this.cachedReachBase = this.configuration.getDouble("checks.reach.base-reach", 3.0D);
+        this.cachedReachHardCap = this.configuration.getDouble("checks.reach.hard-cap", 3.15D);
+        this.cachedBlockReachBase = this.configuration.getDouble("checks.block-reach.base-reach", 4.5D);
         this.cachedLatencyCompensationPerMillisecond = this.configuration.getDouble("checks.reach.latency-compensation-per-ms", 0.0025D);
         this.cachedMaximumCompensatedPingMillis = this.configuration.getInt("checks.reach.maximum-compensated-ping-ms", 300);
     }
@@ -153,6 +157,28 @@ public final class ConfigManager {
         validateRange("checks.movement.liquid-tolerance-multiplier", 1.4D, 1.0D, 5.0D);
         validateRange("checks.vertical-motion.maximum-ascent-per-tick", 0.62D, 0.42D, 3.0D);
         validateRange("checks.vertical-motion.evidence-scale", 2.5D, 0.1D, 20.0D);
+        validateRange("checks.flight.hover-ticks", 5.0D, 1.0D, 100.0D);
+        validateRange("checks.flight.hover-threshold", 0.005D, 0.0001D, 0.5D);
+        validateRange("checks.flight.hover-evidence-scale", 2.0D, 0.01D, 20.0D);
+        validateRange("checks.flight.motion-tolerance", 0.03D, 0.001D, 1.0D);
+        validateRange("checks.flight.motion-minimum-samples", 2.0D, 1.0D, 20.0D);
+        validateRange("checks.flight.motion-evidence-scale", 2.0D, 0.01D, 20.0D);
+        validateRange("checks.flight.cancel-confidence", 0.86D, 0.0D, 1.0D);
+        validateRange("checks.flight.correction-violations", 5.0D, 0.1D, 100.0D);
+        validateRange("checks.flight.alert-confidence", 0.86D, 0.0D, 1.0D);
+        validateRange("checks.flight.alert-violations", 8.0D, 0.1D, 100.0D);
+        validateRange("checks.flight.min-consecutive-flags", 2.0D, 1.0D, 20.0D);
+        validateRange("checks.ground-spoof.evidence-scale", 3.0D, 0.1D, 20.0D);
+        validateRange("checks.ground-spoof.cancel-confidence", 0.86D, 0.0D, 1.0D);
+        validateRange("checks.ground-spoof.cancel-violations", 5.0D, 0.1D, 100.0D);
+        validateRange("checks.ground-spoof.alert-confidence", 0.86D, 0.0D, 1.0D);
+        validateRange("checks.ground-spoof.alert-violations", 8.0D, 0.1D, 100.0D);
+        validateRange("checks.ground-spoof.min-consecutive-flags", 1.0D, 1.0D, 20.0D);
+        validateRange("checks.flight.grace.knockback-ms-per-velocity-unit", 400.0D, 0.0D, 5_000.0D);
+        validateRange("checks.flight.grace.knockback-minimum-ms", 200.0D, 0.0D, 5_000.0D);
+        validateRange("checks.flight.grace.knockback-maximum-ms", 2_000.0D, 0.0D, 20_000.0D);
+        validateRange("checks.flight.grace.bounce-ms", 600.0D, 0.0D, 5_000.0D);
+        validateRange("checks.flight.grace.vehicle-exit-ms", 500.0D, 0.0D, 10_000.0D);
         validateRange("checks.click-pattern.maximum-cps", 18.0D, 1.0D, 100.0D);
         validateRange("checks.click-pattern.minimum-variance", 5.5D, 0.1D, 100.0D);
         validateRange("checks.click-pattern.long-term-minimum-samples", 160.0D, 30.0D, 512.0D);
@@ -175,6 +201,7 @@ public final class ConfigManager {
         validateRange("checks.rotation.micro-correction-expected-ratio", 0.15D, 0.0D, 1.0D);
         validateRange("checks.rotation.micro-correction-weight", 2.0D, 0.0D, 10.0D);
         validateRange("calibration.interval-ticks", 36_000.0D, 1_200.0D, 720_000.0D);
+        validateRange("active-calibration.session-duration-ticks", 72_000.0D, 1_200.0D, 720_000.0D);
         validateRange("calibration.population-window-size", 4_000.0D, 100.0D, 50_000.0D);
         validateRange("calibration.min-samples", 300.0D, 10.0D, 50_000.0D);
         validateRange("calibration.min-distinct-players", 8.0D, 1.0D, 1_000.0D);
@@ -448,6 +475,16 @@ public final class ConfigManager {
         return this.cachedMovementEnvironmentExemptionMillis;
     }
 
+    /** Minimum single-tick ping increase (ms) treated as a connection stall/timeout symptom rather than jitter. */
+    public int movementPingSpikeDeltaMillis() {
+        return this.configuration.getInt("checks.movement.ping-spike-delta-ms", 250);
+    }
+
+    /** Exemption duration granted when a ping spike is detected, covering the queued-packet-burst catch-up. */
+    public long movementPingSpikeExemptionMillis() {
+        return this.configuration.getLong("checks.movement.ping-spike-exemption-ms", 2_000L);
+    }
+
     /** Minimum permitted ratio while the player is on/near a climbable block (ladder, vine, scaffolding, etc.). */
     public double movementClimbingToleranceMultiplier() {
         return this.configuration.getDouble("checks.movement.climbing-tolerance-multiplier", 1.8D);
@@ -464,6 +501,108 @@ public final class ConfigManager {
 
     public double verticalEvidenceScale() {
         return this.configuration.getDouble("checks.vertical-motion.evidence-scale", 2.5D);
+    }
+
+    // ---- flight (hover + motionY curve) ----
+
+    /** Consecutive near-zero-ΔY airborne ticks before the hover vector produces evidence. */
+    public int flightHoverTicks() {
+        return this.configuration.getInt("checks.flight.hover-ticks", 5);
+    }
+
+    /** |ΔY| at or below this is treated as "not moving" for hover purposes. */
+    public double flightHoverThreshold() {
+        return this.configuration.getDouble("checks.flight.hover-threshold", 0.005D);
+    }
+
+    public double flightHoverEvidenceScale() {
+        return this.configuration.getDouble("checks.flight.hover-evidence-scale", 2.0D);
+    }
+
+    /** Allowable deviation between observed ΔY and the vY(t) = (vY(t-1) - 0.08) * 0.98 projection. */
+    public double flightMotionTolerance() {
+        return this.configuration.getDouble("checks.flight.motion-tolerance", 0.03D);
+    }
+
+    /** Consecutive mismatched ticks required before the motionY vector produces evidence - absorbs one-tick lag spikes. */
+    public int flightMotionMinimumSamples() {
+        return this.configuration.getInt("checks.flight.motion-minimum-samples", 2);
+    }
+
+    public double flightMotionEvidenceScale() {
+        return this.configuration.getDouble("checks.flight.motion-evidence-scale", 2.0D);
+    }
+
+    public double flightCancelConfidence() {
+        return this.configuration.getDouble("checks.flight.cancel-confidence", this.configuration.getDouble("general.action-confidence", 0.86D));
+    }
+
+    /** VL threshold past which a position correction (revert to safe ground location) is applied. */
+    public double flightCorrectionViolations() {
+        return this.configuration.getDouble("checks.flight.correction-violations", 5.0D);
+    }
+
+    public double flightAlertConfidence() {
+        return this.configuration.getDouble("checks.flight.alert-confidence", this.configuration.getDouble("general.action-confidence", 0.86D));
+    }
+
+    public double flightAlertViolations() {
+        return this.configuration.getDouble("checks.flight.alert-violations", this.configuration.getDouble("general.action-violations", 8.0D));
+    }
+
+    public int flightMinConsecutiveFlags() {
+        return this.configuration.getInt("checks.flight.min-consecutive-flags", 2);
+    }
+
+    // ---- ground spoof ----
+
+    public double groundSpoofEvidenceScale() {
+        return this.configuration.getDouble("checks.ground-spoof.evidence-scale", 3.0D);
+    }
+
+    public double groundSpoofCancelConfidence() {
+        return this.configuration.getDouble("checks.ground-spoof.cancel-confidence", this.configuration.getDouble("general.action-confidence", 0.86D));
+    }
+
+    public double groundSpoofCancelViolations() {
+        return this.configuration.getDouble("checks.ground-spoof.cancel-violations", 5.0D);
+    }
+
+    public double groundSpoofAlertConfidence() {
+        return this.configuration.getDouble("checks.ground-spoof.alert-confidence", this.configuration.getDouble("general.action-confidence", 0.86D));
+    }
+
+    public double groundSpoofAlertViolations() {
+        return this.configuration.getDouble("checks.ground-spoof.alert-violations", this.configuration.getDouble("general.action-violations", 8.0D));
+    }
+
+    public int groundSpoofMinConsecutiveFlags() {
+        return this.configuration.getInt("checks.ground-spoof.min-consecutive-flags", 1);
+    }
+
+    // ---- vertical grace periods (Rule 3: Vertical Impulse Budget & Grace Periods) ----
+
+    /** Grace window granted per 1.0 of server-issued knockback/explosion velocity magnitude. */
+    public long verticalGraceKnockbackMillisPerUnit() {
+        return this.configuration.getLong("checks.flight.grace.knockback-ms-per-velocity-unit", 400L);
+    }
+
+    public long verticalGraceKnockbackMinimumMillis() {
+        return this.configuration.getLong("checks.flight.grace.knockback-minimum-ms", 200L);
+    }
+
+    public long verticalGraceKnockbackMaximumMillis() {
+        return this.configuration.getLong("checks.flight.grace.knockback-maximum-ms", 2_000L);
+    }
+
+    /** Grace window granted on Slime Block / Bed bounce contact. */
+    public long verticalGraceBounceMillis() {
+        return this.configuration.getLong("checks.flight.grace.bounce-ms", 600L);
+    }
+
+    /** Grace window granted on vehicle exit (Rule 3: "10 ticks of leniency" ≈ 500ms). */
+    public long verticalGraceVehicleExitMillis() {
+        return this.configuration.getLong("checks.flight.grace.vehicle-exit-ms", 500L);
     }
 
     public double stepMaximumHeight() {
@@ -500,6 +639,25 @@ public final class ConfigManager {
 
     public double reachBase() {
         return this.cachedReachBase;
+    }
+
+    /**
+     * Absolute ceiling on the ping-compensated combat reach allowance. Vanilla's net combat
+     * reach is 3.0 blocks; this permits a small, bounded amount of extra slack for latency
+     * compensation and hitbox/tick interpolation, but never an unbounded amount no matter how
+     * high a player's reported ping is.
+     */
+    public double reachHardCap() {
+        return this.cachedReachHardCap;
+    }
+
+    /** Base allowance (blocks, eye-to-block-center) for the block-interaction reach check. */
+    public double blockReachBase() {
+        return this.cachedBlockReachBase;
+    }
+
+    public double blockReachEvidenceScale() {
+        return this.configuration.getDouble("checks.block-reach.evidence-scale", 2.0D);
     }
 
     public double latencyCompensationPerMillisecond() {
@@ -611,6 +769,26 @@ public final class ConfigManager {
         return message("prefix", "&8[&bSentinel&3Core&8] &7");
     }
 
+    /**
+     * Server-wide default language (console messages, and any player who
+     * hasn't picked their own via {@code /ac language <code>}). Accepts a
+     * short ISO code ('en') or full bundle name ('en_US') - resolution of
+     * either form is owned by {@link com.skripted.sentinelcore.language.LanguageManager}.
+     */
+    public String defaultLanguage() {
+        return this.configuration.getString("settings.language", "en");
+    }
+
+    // ---- Violation file logging (see com.skripted.sentinelcore.logging.ViolationFileLogger) ----
+
+    public boolean violationLogEnabled() {
+        return this.configuration.getBoolean("logging.enabled", true);
+    }
+
+    public String violationLogDirectory() {
+        return this.configuration.getString("logging.directory", "logs");
+    }
+
     // ---- Adaptive calibration (see com.skripted.sentinelcore.calibration) ----
 
     public boolean calibrationEnabled() {
@@ -619,6 +797,16 @@ public final class ConfigManager {
 
     public int calibrationIntervalTicks() {
         return this.configuration.getInt("calibration.interval-ticks", 36_000);
+    }
+
+    /**
+     * Duration (in ticks) of a single player's ACTIVE calibration session
+     * (started via /ac calibrate), as opposed to {@link #calibrationIntervalTicks()}
+     * which only governs the background population-baseline recalibration cycle.
+     * Previously hardcoded to 72,000 (1 hour) in ActiveCalibrationManager.
+     */
+    public int activeCalibrationSessionDurationTicks() {
+        return this.configuration.getInt("active-calibration.session-duration-ticks", 72_000);
     }
 
     public int calibrationPopulationWindowSize() {

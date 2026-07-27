@@ -22,6 +22,7 @@ public final class CheckRegistry {
     private final PerformanceProfile performanceProfile;
     private final CheckProfiler checkProfiler;
     private final ViolationLedger violationLedger = new ViolationLedger(2_048);
+    private final ViolationPipeline fileLogger;
     private final List<AbstractEvidenceCheck> checks = new ArrayList<>();
 
     // Cached server-wide performance sample, refreshed at most twice a second instead of
@@ -33,16 +34,26 @@ public final class CheckRegistry {
     private volatile double lastSampledTps = 20.0D;
 
     public CheckRegistry(ConfigManager configManager, ProfileManager profileManager, PunishmentService punishmentService, PerformanceProfile performanceProfile, CheckProfiler checkProfiler) {
+        this(configManager, profileManager, punishmentService, performanceProfile, checkProfiler, null);
+    }
+
+    public CheckRegistry(ConfigManager configManager, ProfileManager profileManager, PunishmentService punishmentService, PerformanceProfile performanceProfile, CheckProfiler checkProfiler, ViolationPipeline fileLogger) {
         this.configManager = configManager;
         this.profileManager = profileManager;
         this.punishmentService = punishmentService;
         this.performanceProfile = performanceProfile;
         this.checkProfiler = checkProfiler;
+        this.fileLogger = fileLogger;
     }
 
     public void register(AbstractEvidenceCheck check) {
         check.setPunishmentService(this.punishmentService);
-        check.setViolationPipeline(this.violationLedger);
+        check.setViolationPipeline(this.fileLogger == null
+                ? this.violationLedger
+                : record -> {
+                    this.violationLedger.accept(record);
+                    this.fileLogger.accept(record);
+                });
         this.checks.add(check);
     }
 
@@ -61,6 +72,17 @@ public final class CheckRegistry {
     public void removePlayer(java.util.UUID playerId) {
         this.checks.forEach(check -> check.removePlayer(playerId));
         this.punishmentService.removePlayer(playerId);
+    }
+
+    /**
+     * Rewards every check for the given player, pulling back down whatever evidence/violation
+     * buffer may have just been recorded (e.g. by an attack or rotation-carrying packet that
+     * arrived a moment before the movement packet which revealed a lag/timeout burst). This is
+     * a dampening reaction, not a hard reset - it reuses each check's existing legitimate-
+     * behavior reward path rather than deleting history outright.
+     */
+    public void dampenAfterNetworkInstability(Player player) {
+        this.checks.forEach(check -> check.reward(player));
     }
 
     public void retainPlayers(Set<java.util.UUID> onlinePlayerIds) {

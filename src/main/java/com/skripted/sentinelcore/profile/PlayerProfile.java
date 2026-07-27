@@ -1,6 +1,7 @@
 package com.skripted.sentinelcore.profile;
 
 import lombok.Getter;
+import org.bukkit.Location;
 import org.bukkit.util.Vector;
 
 import java.util.Set;
@@ -49,6 +50,27 @@ public final class PlayerProfile {
     private String lastDamageCause;
     private long secondLastDamageMillis;
     private String secondLastDamageCause;
+
+    /**
+     * Vertical-check "grace" deadline (millis epoch). While {@code now < graceUntilMillis},
+     * the Flight/GroundSpoof checks suspend strict vY/ground-truth scoring. Extended, not
+     * overwritten, so overlapping grants (e.g. knockback immediately after a slime bounce)
+     * don't shorten an existing window.
+     */
+    private long verticalGraceUntilMillis;
+
+    /** Previous tick's observed vertical delta (vY), used for the physics-curve simulation. */
+    private double lastVerticalDelta;
+
+    /** Last location observed while the player was legitimately, physically grounded. */
+    private Location safeGroundLocation;
+
+    /** Timestamp of the last tick the player was confirmed grounded on ice (any variant). */
+    private long lastIceContactMillis;
+    private long lastSprintJumpMillis;
+
+    /** Most recently observed {@code Player#getPing()} sample, used to detect latency spikes. */
+    private int lastObservedPingMillis = -1;
 
     /** Raw brand string reported by the client on the {@code minecraft:brand}/{@code MC|Brand} channel. */
     private String clientBrand;
@@ -197,6 +219,93 @@ public final class PlayerProfile {
         return this.serverVerticalVelocity;
     }
 
+    /**
+     * Extends the vertical-check grace window. Used after events that legitimately
+     * disrupt normal vY physics: explosion/knockback, slime block or bed bounce,
+     * Riptide/Wind Charge impulses, and vehicle exit/teleport.
+     */
+    public void grantVerticalGrace(long durationMillis) {
+        long now = System.currentTimeMillis();
+        this.verticalGraceUntilMillis = Math.max(this.verticalGraceUntilMillis, now + Math.max(0L, durationMillis));
+    }
+
+    public boolean hasVerticalGrace(long now) {
+        long normalizedNow = now > 0L ? now : System.currentTimeMillis();
+        return normalizedNow < this.verticalGraceUntilMillis;
+    }
+
+    public void recordVerticalDelta(double delta) {
+        this.lastVerticalDelta = delta;
+    }
+
+    /** Records the player's location while they are confirmed to be physically grounded. */
+    public void recordSafeGroundLocation(Location location) {
+        this.safeGroundLocation = location == null ? null : location.clone();
+    }
+
+    /** Returns a defensive copy of the last known safe ground location, or {@code null} if none recorded yet. */
+    public Location safeGroundLocation() {
+        return this.safeGroundLocation == null ? null : this.safeGroundLocation.clone();
+    }
+
+    /** Records that the player was just observed grounded on ice - call once per tick while grounded on ice. */
+    public void markIceContact(long now) {
+        this.lastIceContactMillis = now > 0L ? now : System.currentTimeMillis();
+    }
+
+    /**
+     * True when the player was grounded on ice within {@code windowMillis} of {@code now}.
+     * Used to keep granting bunny-hop momentum tolerance for a short window after a player
+     * leaves the ice block underfoot (e.g. mid-jump), since the accumulated horizontal
+     * velocity doesn't vanish the instant they leave the ground.
+     */
+    public boolean hasRecentIceContact(long now, long windowMillis) {
+        if (this.lastIceContactMillis == 0L) {
+            return false;
+        }
+        long normalizedNow = now > 0L ? now : System.currentTimeMillis();
+        return normalizedNow - this.lastIceContactMillis <= Math.max(0L, windowMillis);
+    }
+
+    /**
+     * Records that the player just left the ground while sprinting - the instant vanilla
+     * applies its one-time forward "lunge" (an extra burst of horizontal velocity baked
+     * into the jump takeoff itself, separate from and in addition to any Jump Boost
+     * potion effect). Call once, on the wasOnGround -> airborne transition.
+     */
+    public void markSprintJump(long now) {
+        this.lastSprintJumpMillis = now > 0L ? now : System.currentTimeMillis();
+    }
+
+    /**
+     * True when the player left the ground on a sprinting jump within {@code windowMillis}
+     * of {@code now}. Used to grant a short one-time tolerance boost covering the vanilla
+     * lunge, which MovementSimulator's steady-state speed model otherwise doesn't account
+     * for and which would otherwise false-flag the takeoff tick as overspeed.
+     */
+    public boolean hasRecentSprintJump(long now, long windowMillis) {
+        if (this.lastSprintJumpMillis == 0L) {
+            return false;
+        }
+        long normalizedNow = now > 0L ? now : System.currentTimeMillis();
+        return normalizedNow - this.lastSprintJumpMillis <= Math.max(0L, windowMillis);
+    }
+
+    /**
+     * Compares the newly observed ping against the last sample and reports whether it
+     * jumped by more than {@code spikeDeltaMillis} in a single tick - a strong signal of
+     * a connection stall/timeout event rather than ordinary jitter, since ordinary ping
+     * fluctuation is gradual. Always records the new sample regardless of outcome.
+     */
+    public boolean recordPingAndCheckSpike(int currentPingMillis, int spikeDeltaMillis) {
+        int previous = this.lastObservedPingMillis;
+        this.lastObservedPingMillis = currentPingMillis;
+        if (previous < 0) {
+            return false;
+        }
+        return (currentPingMillis - previous) >= Math.max(1, spikeDeltaMillis);
+    }
+
     public void markSuspicious(long now, long windowMillis) {
         this.lastSuspiciousMillis = now > 0L ? now : System.currentTimeMillis();
     }
@@ -289,5 +398,11 @@ public final class PlayerProfile {
         this.lastDamageCause = null;
         this.secondLastDamageMillis = 0L;
         this.secondLastDamageCause = null;
+        this.verticalGraceUntilMillis = 0L;
+        this.lastVerticalDelta = 0.0D;
+        this.safeGroundLocation = null;
+        this.lastIceContactMillis = 0L;
+        this.lastSprintJumpMillis = 0L;
+        this.lastObservedPingMillis = -1;
     }
 }

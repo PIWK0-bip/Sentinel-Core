@@ -18,6 +18,20 @@ public final class LanguageManager {
     private static final String DEFAULT_LANGUAGE = "en_US";
 
     /**
+     * Maps the short ISO codes a server owner or player would actually type
+     * ("pl", "en", "de", ...) onto the full languages/xx_XX.yml bundle name.
+     * This is what makes `/ac language pl` and `settings.language: "pl"`
+     * work, instead of requiring the full "pl_PL" form everywhere.
+     */
+    private static final Map<String, String> SHORT_CODE_ALIASES = Map.ofEntries(
+            Map.entry("en", "en_US"), Map.entry("pl", "pl_PL"), Map.entry("es", "es_ES"),
+            Map.entry("de", "de_DE"), Map.entry("fr", "fr_FR"), Map.entry("pt", "pt_BR"),
+            Map.entry("ru", "ru_RU"), Map.entry("it", "it_IT"), Map.entry("tr", "tr_TR"),
+            Map.entry("zh", "zh_CN"), Map.entry("ja", "ja_JP"), Map.entry("ko", "ko_KR"),
+            Map.entry("ar", "ar_SA")
+    );
+
+    /**
      * Locale codes we'd support IF a matching languages/xx_XX.yml is ever
      * bundled with the plugin. Whether one is actually usable right now is
      * decided by {@link #load()} by checking which of these resources
@@ -34,11 +48,13 @@ public final class LanguageManager {
     );
 
     private final JavaPlugin plugin;
+    private final com.skripted.sentinelcore.config.ConfigManager configManager;
     private final Map<String, YamlConfiguration> bundles = new HashMap<>();
     private final Map<UUID, String> playerLanguages = new HashMap<>();
 
-    public LanguageManager(JavaPlugin plugin) {
+    public LanguageManager(JavaPlugin plugin, com.skripted.sentinelcore.config.ConfigManager configManager) {
         this.plugin = plugin;
+        this.configManager = configManager;
     }
 
     public void load() {
@@ -110,10 +126,22 @@ public final class LanguageManager {
         return Collections.unmodifiableSet(this.bundles.keySet());
     }
 
+    /**
+     * The server-wide default bundle, resolved from {@code settings.language}
+     * in config.yml (short or full code) every time it's needed, so an
+     * `/ac reload` picks up a config-file edit without a restart. Falls back
+     * to {@link #DEFAULT_LANGUAGE} if the configured value doesn't resolve
+     * to any bundle that's actually loaded.
+     */
+    private String configuredDefault() {
+        String configured = normalize(this.configManager.defaultLanguage());
+        return this.bundles.containsKey(configured) ? configured : DEFAULT_LANGUAGE;
+    }
+
     public String message(CommandSender recipient, String key, String fallback, Map<String, String> replacements) {
         String language = recipient instanceof org.bukkit.entity.Player player
-                ? this.playerLanguages.getOrDefault(player.getUniqueId(), DEFAULT_LANGUAGE)
-                : DEFAULT_LANGUAGE;
+                ? this.playerLanguages.getOrDefault(player.getUniqueId(), configuredDefault())
+                : configuredDefault();
         String value = bundle(language).getString(key, bundle(DEFAULT_LANGUAGE).getString(key, fallback));
         for (Map.Entry<String, String> entry : replacements.entrySet()) {
             value = value.replace("{" + entry.getKey() + "}", entry.getValue());
@@ -140,7 +168,19 @@ public final class LanguageManager {
     }
 
     private String normalize(String language) {
-        String normalized = language.replace('-', '_');
+        if (language == null) {
+            return "";
+        }
+        String trimmed = language.trim();
+
+        // Short form ("pl", "en", "de", case-insensitive) - resolved via the alias
+        // table above. This is what makes `/ac language pl` and `settings.language: "pl"` work.
+        if (trimmed.matches("[A-Za-z]{2}")) {
+            return SHORT_CODE_ALIASES.getOrDefault(trimmed.toLowerCase(Locale.ROOT), "");
+        }
+
+        // Full form ("pl_PL", "pl-PL", ...).
+        String normalized = trimmed.replace('-', '_');
         if (!normalized.matches("[A-Za-z]{2}_[A-Za-z]{2}")) {
             return "";
         }

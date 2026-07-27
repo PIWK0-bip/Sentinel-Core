@@ -2,11 +2,13 @@ package com.skripted.sentinelcore.listener;
 
 import com.skripted.sentinelcore.calibration.ActiveCalibrationManager;
 import com.skripted.sentinelcore.check.CheckRegistry;
+import com.skripted.sentinelcore.check.impl.BlinkSample;
 import com.skripted.sentinelcore.check.impl.ClickSample;
 import com.skripted.sentinelcore.check.impl.FallImpactSample;
 import com.skripted.sentinelcore.check.impl.KnockbackSample;
 import com.skripted.sentinelcore.check.impl.MovementSample;
 import com.skripted.sentinelcore.check.impl.MovementSimulator;
+import com.skripted.sentinelcore.check.impl.BlockReachSample;
 import com.skripted.sentinelcore.check.impl.ReachSample;
 import com.skripted.sentinelcore.check.impl.RotationSample;
 import com.skripted.sentinelcore.check.impl.SurfaceMovementSample;
@@ -18,11 +20,14 @@ import com.skripted.sentinelcore.knockback.KnockbackTracker;
 import com.skripted.sentinelcore.profile.PlayerProfile;
 import com.skripted.sentinelcore.profile.ProfileManager;
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
 import org.bukkit.event.player.PlayerAnimationEvent;
@@ -83,23 +88,105 @@ public final class DetectionListener implements Listener {
         this.calibrationManager.feedMovement(player, deltaX, deltaY, deltaZ, elapsedMillis,
                 player.isOnGround(), wasOnGround, onSlab, onStairs);
 
+        // ---- network instability safety net ----
+        // Two independent symptoms of a connection stall/timeout, checked before any
+        // check below runs a dispatch for this event:
+        //  1) Player#getPing() jumping sharply (cheap cached-field read, no round trip).
+        //  2) The gap since the player's last processed movement tick being abnormally
+        //     large - the tell-tale sign that this event is the client "catching up" by
+        //     flushing everything it queued while stalled (movement, but also the look
+        //     and attack packets bundled with it, e.g. a forced view-snap while fighting
+        //     a teleporting Enderman).
+        // Previously this second check ran near the bottom of the method, after rotation/
+        // vertical/surface/knockback/timer had already scored this exact burst tick - by
+        // the time the exemption was granted it only protected *future* ticks, not the one
+        // that revealed the burst. Both checks now run first, and on detection we (a) grant
+        // the same forward exemption used for teleports/vehicle exits, (b) skip every check
+        // dispatch for this event outright, and (c) proactively dampen (not erase - just
+        // reward, same mechanism used elsewhere for legitimate behavior) whatever evidence
+        // the rotation/reach/click/knockback checks may already have recorded a moment
+        // earlier from attack or swing packets that arrived in the same burst just before
+        // this move event, since Bukkit doesn't guarantee packet-type ordering within a tick.
+        int currentPing = Math.max(0, player.getPing());
+        boolean pingSpiked = profile.recordPingAndCheckSpike(currentPing, this.configManager.movementPingSpikeDeltaMillis());
+        boolean elapsedGapExceeded = elapsedMillis > this.configManager.maximumMovementSampleMillis();
+        if (pingSpiked || elapsedGapExceeded) {
+            long exemptionMillis = pingSpiked
+                    ? this.configManager.movementPingSpikeExemptionMillis()
+                    : this.configManager.movementEnvironmentExemptionMillis();
+            profile.exemptFor(exemptionMillis);
+            this.checkRegistry.dampenAfterNetworkInstability(player);
+
+            // ---- blink (client packet freeze) detection ----
+            // A ping spike already explains an ordinary connection stall - only a gap
+            // that occurs WITHOUT one is a genuine "blink" symptom (client withheld
+            // packets while claiming a stable connection). Accumulate proportional
+            // evidence on the decaying profile counter; only dispatch once sustained/
+            // repeated freezing has pushed it past the configured threshold, so a
+            // single stutter never flags.
+            long blinkGapMillis = this.configManager.blinkGapMs();
+            if (!pingSpiked && elapsedMillis >= blinkGapMillis) {
+                double gapEvidence = elapsedMillis / (double) Math.max(1L, blinkGapMillis);
+                profile.accumulateBlinkViolation(gapEvidence);
+                if (profile.getBlinkViolations() >= this.configManager.blinkViolationThreshold()) {
+                    this.checkRegistry.dispatch(player, new BlinkSample(player.getUniqueId(), now, elapsedMillis));
+                }
+            }
+            return;
+        }
+
         // ---- rotation check ----
         float yawDelta = normalizedYawDelta(to.getYaw() - from.getYaw());
         float pitchDelta = to.getPitch() - from.getPitch();
         this.checkRegistry.dispatch(player, new RotationSample(player.getUniqueId(), now, yawDelta, pitchDelta));
 
-        // ---- vertical motion check ----
+        // ---- vertical motion / flight / ground-spoof checks ----
         double verticalDelta = to.getY() - from.getY();
+        boolean physicalGroundContact = hasPhysicalGroundContact(player);
+
+        // Mark the exact tick a sprinting player leaves the ground, so MovementSimulator
+        // can grant a short tolerance window for vanilla's one-time sprint-jump lunge
+        // (see MovementSimulator.SPRINT_JUMP_LUNGE_BOOST) on the takeoff tick that follows.
+        if (wasOnGround && !player.isOnGround() && player.isSprinting()) {
+            profile.markSprintJump(now);
+        }
+        boolean touchingLadderWebWater = touchesClimbable(player) || isInCobweb(player)
+                || player.isInWaterOrRainOrBubbleColumn();
+
+        // Slime Block / Bed underfoot legitimately produces a bounce that looks like a
+        // sudden, physics-breaking vY reversal - grant grace proactively rather than try
+        // to reverse-engineer the exact bounce formula from a single tick's delta.
+        if (isOnBounceSurface(player)) {
+            profile.grantVerticalGrace(this.configManager.verticalGraceBounceMillis());
+        }
+
+        double lastVerticalDelta = profile.getLastVerticalDelta();
+        boolean hasVerticalGrace = profile.hasVerticalGrace(now);
         boolean verticalFlagged = this.checkRegistry.dispatch(player, new VerticalMotionSample(
                 player.getUniqueId(), now, verticalDelta, elapsedMillis,
                 player.isOnGround(), player.isFlying(), player.isGliding(), player.isInsideVehicle(),
-                player.isInWaterOrRainOrBubbleColumn(), player.isRiptiding()
+                player.isInWaterOrRainOrBubbleColumn(), player.isRiptiding(),
+                physicalGroundContact, touchingLadderWebWater, lastVerticalDelta, hasVerticalGrace
         ));
+        profile.recordVerticalDelta(verticalDelta);
+
+        // Track the last confirmed-legitimate grounded location so a later Flight/
+        // GroundSpoof correction has somewhere safe to revert to (Rule 4).
+        if (physicalGroundContact && player.isOnGround() && !verticalFlagged) {
+            profile.recordSafeGroundLocation(to);
+        }
+
         if (verticalFlagged && !this.configManager.passiveMode()) {
+            Location safeGround = profile.safeGroundLocation();
             if (profile.canRubberband(now, this.configManager.movementRubberbandCooldownMillis())) {
-                event.setCancelled(true);
+                if (safeGround != null) {
+                    player.teleport(safeGround);
+                } else {
+                    event.setCancelled(true);
+                }
                 profile.markRubberband(now);
                 profile.exemptFor(this.configManager.exemptionDurationMillis());
+                profile.grantVerticalGrace(this.configManager.exemptionDurationMillis());
             }
             return;
         }
@@ -146,10 +233,6 @@ public final class DetectionListener implements Listener {
 
         // ---- horizontal movement envelope check ----
         double tickMultiplier = Math.min(this.configManager.maximumMovementTickMultiplier(), elapsedMillis / 50.0D);
-        if (elapsedMillis > this.configManager.maximumMovementSampleMillis()) {
-            profile.exemptFor(this.configManager.movementEnvironmentExemptionMillis());
-            return;
-        }
         double predictedLimit = predictedTravelLimit(player, profile, now) * Math.max(0.1D, tickMultiplier);
         MovementSample sample = new MovementSample(player.getUniqueId(), now, horizontalDistance, predictedLimit);
 
@@ -170,6 +253,17 @@ public final class DetectionListener implements Listener {
         long now = System.currentTimeMillis();
         profile.recordServerVelocity(event.getVelocity(), now);
         profile.exemptFor(this.configManager.movementEnvironmentExemptionMillis());
+
+        // Rule 3: any server-issued velocity (melee knockback, explosions, Wind Charge,
+        // etc.) grants a vertical grace window scaled to how strong the impulse was -
+        // a shove barely disturbs the trajectory, an explosion launch takes longer to settle.
+        double impulseMagnitude = event.getVelocity().length();
+        long graceMillis = Math.max(
+                this.configManager.verticalGraceKnockbackMinimumMillis(),
+                Math.min(this.configManager.verticalGraceKnockbackMaximumMillis(),
+                        (long) (impulseMagnitude * this.configManager.verticalGraceKnockbackMillisPerUnit()))
+        );
+        profile.grantVerticalGrace(graceMillis);
 
         if (this.knockbackTracker != null
                 && profile.hasRecentCombat(now, this.configManager.knockbackCombatCorrelationWindowMillis())) {
@@ -245,6 +339,10 @@ public final class DetectionListener implements Listener {
         Entity target = event.getEntity();
         Location eye = attacker.getEyeLocation();
         BoundingBox box = target.getBoundingBox();
+
+        // The 3D vector from the attacker's eye to the nearest point on the victim's
+        // bounding box - i.e. the true "reach" distance, not the flat eye-to-eye or
+        // eye-to-feet distance that under/over-estimates depending on stance.
         Vector closestPoint = new Vector(
                 clamp(eye.getX(), box.getMinX(), box.getMaxX()),
                 clamp(eye.getY(), box.getMinY(), box.getMaxY()),
@@ -254,13 +352,73 @@ public final class DetectionListener implements Listener {
         double distance = direction.length();
         boolean obstructed = distance > 0.0D
                 && eye.getWorld().rayTraceBlocks(eye, direction.normalize(), distance) != null;
-        int measuredPing = Math.max(0, attacker.getPing());
-        int compensatedPing = Math.min(measuredPing, this.configManager.maximumCompensatedPingMillis());
+
+        // Both the attacker's and the victim's ping widen the legitimate window: the
+        // attacker's client renders the victim at a stale (usually closer) position,
+        // and the victim's own movement packets lag the server by their own ping too.
+        // Compensating only for the attacker would false-flag high-ping victims who
+        // are legitimately still "in view" of the attacker's outdated client render.
+        int attackerPing = Math.max(0, attacker.getPing());
+        int victimPing = target instanceof Player victim ? Math.max(0, victim.getPing()) : 0;
+        int rawCombinedPing = attackerPing + victimPing;
+        int compensatedPing = Math.min(rawCombinedPing, this.configManager.maximumCompensatedPingMillis());
         double allowance = this.configManager.reachBase()
                 + compensatedPing * this.configManager.latencyCompensationPerMillisecond();
 
-        ReachSample sample = new ReachSample(attacker.getUniqueId(), now, distance, allowance, obstructed);
+        // Purely informational: how far outside the raw (uncompensated) base allowance this
+        // hit landed, surfaced to staff as "hitbox_dev" so they can eyeball whether a flag is
+        // a hair over the vanilla limit (likely lag/hitbox tick timing) or a large jump (likely
+        // a reach hack), independent of how much ping compensation was granted.
+        double hitboxDeviation = Math.max(0.0D, distance - this.configManager.reachBase());
+
+        ReachSample sample = new ReachSample(attacker.getUniqueId(), now, distance, allowance, obstructed,
+                compensatedPing, hitboxDeviation);
         if (this.checkRegistry.dispatch(attacker, sample) && !this.configManager.passiveMode()) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onBlockPlace(BlockPlaceEvent event) {
+        handleBlockReach(event.getPlayer(), event.getBlockPlaced().getLocation(), true, event);
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onBlockBreak(BlockBreakEvent event) {
+        handleBlockReach(event.getPlayer(), event.getBlock().getLocation(), false, event);
+    }
+
+    /**
+     * Shared block-interaction reach check: measures the 3D distance from the player's
+     * eye to the center of the target block. Vanilla's block interaction range is ~4.5
+     * blocks (creative players get a slightly longer effective range client-side, but
+     * the server-authoritative geometry check below applies the same base allowance and
+     * relies on ping compensation, exactly like combat reach, to absorb legitimate latency).
+     */
+    private void handleBlockReach(Player player, Location blockLocation, boolean placing,
+                                   org.bukkit.event.Cancellable event) {
+        PlayerProfile profile = this.profileManager.getOrCreate(player.getUniqueId());
+        if (profile.isExempt() || profile.isBypass()) {
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        Location eye = player.getEyeLocation();
+        Vector blockCenter = new Vector(
+                blockLocation.getBlockX() + 0.5D,
+                blockLocation.getBlockY() + 0.5D,
+                blockLocation.getBlockZ() + 0.5D
+        );
+        double distance = blockCenter.subtract(eye.toVector()).length();
+
+        int measuredPing = Math.max(0, player.getPing());
+        int compensatedPing = Math.min(measuredPing, this.configManager.maximumCompensatedPingMillis());
+        double allowance = this.configManager.blockReachBase()
+                + compensatedPing * this.configManager.latencyCompensationPerMillisecond();
+
+        BlockReachSample sample = new BlockReachSample(player.getUniqueId(), now, distance, allowance,
+                compensatedPing, placing);
+        if (this.checkRegistry.dispatch(player, sample) && !this.configManager.passiveMode()) {
             event.setCancelled(true);
         }
     }
@@ -328,6 +486,59 @@ public final class DetectionListener implements Listener {
             }
         }
         return false;
+    }
+
+    /**
+     * Ground State Verification (Rule 1): probes the player's bounding-box footprint at
+     * {@code y - 0.001} for solid, non-passable collision - the server's own ground truth,
+     * independent of whatever {@code onGround} the client packet claims.
+     */
+    private static boolean hasPhysicalGroundContact(Player player) {
+        BoundingBox box = player.getBoundingBox();
+        double probeY = box.getMinY() - 0.001D;
+        org.bukkit.World world = player.getWorld();
+        double[] xs = {box.getMinX() + 0.001D, box.getMaxX() - 0.001D};
+        double[] zs = {box.getMinZ() + 0.001D, box.getMaxZ() - 0.001D};
+        for (double x : xs) {
+            for (double z : zs) {
+                int blockY = (int) Math.floor(probeY);
+                org.bukkit.block.Block block = world.getBlockAt((int) Math.floor(x), blockY, (int) Math.floor(z));
+                if (block.getType().isSolid() && !block.isPassable()) {
+                    return true;
+                }
+                // Fences, fence gates, and walls have a collision box 1.5 blocks tall even
+                // though they only occupy a single Y-level of block space. A player standing
+                // on top of one has their feet inside the block ABOVE it, which is air by
+                // material type - a naive single-layer probe misreads that as no ground.
+                org.bukkit.block.Block below = block.getRelative(org.bukkit.block.BlockFace.DOWN);
+                if (isTallCollisionMaterial(below.getType())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Fences, fence gates, and walls: vanilla collision height of 1.5 blocks despite occupying one Y-level. */
+    private static boolean isTallCollisionMaterial(Material material) {
+        String name = material.name();
+        return name.endsWith("_FENCE") || name.endsWith("_FENCE_GATE") || name.endsWith("_WALL");
+    }
+
+    /** True when the player occupies a cobweb - vanilla near-freezes vertical (and horizontal) motion here. */
+    private static boolean isInCobweb(Player player) {
+        return player.getLocation().getBlock().getType().name().equals("COBWEB");
+    }
+
+    /**
+     * True when a Slime Block or Bed is directly beneath the player - both produce a
+     * vanilla bounce (Rule 3) that a naive vY projection would otherwise misread as a
+     * physics-breaking reversal.
+     */
+    private static boolean isOnBounceSurface(Player player) {
+        org.bukkit.block.Block below = player.getLocation().getBlock().getRelative(org.bukkit.block.BlockFace.DOWN);
+        String name = below.getType().name();
+        return name.equals("SLIME_BLOCK") || name.endsWith("_BED");
     }
 
     /** True when the player currently occupies a block that vanilla treats as climbable. */

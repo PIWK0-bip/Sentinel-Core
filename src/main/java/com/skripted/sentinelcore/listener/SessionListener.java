@@ -8,9 +8,11 @@ import com.skripted.sentinelcore.language.LanguageManager;
 import com.skripted.sentinelcore.profile.ProfileManager;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
+import org.bukkit.event.vehicle.VehicleExitEvent;
 
 /**
  * Releases per-session state promptly when a player disconnects, and grants a brief
@@ -63,6 +65,22 @@ public final class SessionListener implements Listener {
         if (this.knockbackTracker != null) {
             this.knockbackTracker.removePlayer(event.getPlayer().getUniqueId());
         }
+    }
+
+    /**
+     * Rule 3 ("10 ticks of leniency"): dismounting a boat/horse/minecart hands the player
+     * a residual velocity from the vehicle that doesn't follow normal jump/fall physics -
+     * exempt movement outright and additionally suspend strict Flight/GroundSpoof vY
+     * scoring for the configured grace window.
+     */
+    @EventHandler(ignoreCancelled = true)
+    public void onVehicleExit(VehicleExitEvent event) {
+        if (!(event.getExited() instanceof Player player)) {
+            return;
+        }
+        var profile = this.profileManager.getOrCreate(player.getUniqueId());
+        profile.exemptFor(this.configManager.movementEnvironmentExemptionMillis());
+        profile.grantVerticalGrace(this.configManager.verticalGraceVehicleExitMillis());
     }
 
     @EventHandler

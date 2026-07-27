@@ -29,6 +29,18 @@ public final class MovementSimulator {
     private static final double WATER_MULTIPLIER = 0.8D;
     private static final double LAVA_MULTIPLIER = 0.5D;
     private static final double ICE_BOOST = 1.4D;
+    // Sprint-jumping repeatedly on ice ("ice bhop") lets vanilla momentum accumulate well
+    // beyond the steady-state ICE_BOOST figure, because the reduced friction never fully
+    // decelerates the player between hops. Applied only while airborne and only for a short
+    // window after the player was actually grounded on ice - see PlayerProfile#markIceContact.
+    private static final double ICE_BUNNY_HOP_MULTIPLIER = 2.2D;
+    private static final long ICE_CONTACT_RECENCY_MILLIS = 400L;
+    // Vanilla applies a one-time forward burst the instant a sprinting player leaves the
+    // ground on a jump ("sprint-jump lunge") - independent of and in addition to Jump
+    // Boost. It isn't a steady-state speed multiplier, so it doesn't belong in the
+    // sprint/air multipliers above; it only applies for a short window right at takeoff.
+    private static final double SPRINT_JUMP_LUNGE_BOOST = 0.15D;
+    private static final long SPRINT_JUMP_RECENCY_MILLIS = 100L;
     private static final double SOUL_SAND_FACTOR = 0.4D;
     private static final double HONEY_SLOW = 0.5D;
     private static final double SPEED_PER_LEVEL = 0.2D;
@@ -142,8 +154,10 @@ public final class MovementSimulator {
             return Math.max(MINIMUM_PREDICTED, speed * safetyMargin);
         }
 
-        if (isIce(belowType)) {
+        boolean groundedOnIce = player.isOnGround() && isIce(belowType);
+        if (groundedOnIce) {
             speed *= ICE_BOOST;
+            profile.markIceContact(now);
         }
         if (belowType == Material.SOUL_SAND) {
             speed *= SOUL_SAND_FACTOR;
@@ -169,6 +183,12 @@ public final class MovementSimulator {
             double jumpBoost = getRawAmplifier(player, PotionEffectType.JUMP_BOOST);
             if (jumpBoost > 0.0D) {
                 speed += jumpBoost * JUMP_BOOST_HORIZONTAL;
+            }
+            if (player.isSprinting() && profile.hasRecentIceContact(now, ICE_CONTACT_RECENCY_MILLIS)) {
+                speed *= ICE_BUNNY_HOP_MULTIPLIER;
+            }
+            if (player.isSprinting() && profile.hasRecentSprintJump(now, SPRINT_JUMP_RECENCY_MILLIS)) {
+                speed += SPRINT_JUMP_LUNGE_BOOST;
             }
         }
 

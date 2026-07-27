@@ -149,13 +149,14 @@ public final class CalibrationWorldHandler {
                 }
 
                 world.setAutoSave(false);
-                world.setDifficulty(Difficulty.PEACEFUL);
-                world.setPVP(false);
-                world.setSpawnFlags(false, false);
-                world.setTime(6000L);
-                world.setGameRule(org.bukkit.GameRule.DO_DAYLIGHT_CYCLE, false);
-                world.setGameRule(org.bukkit.GameRule.DO_WEATHER_CYCLE, false);
-                world.setGameRule(org.bukkit.GameRule.DO_MOB_SPAWNING, false);
+                // Changed from PEACEFUL/no-PvP/frozen-cycle to a standard survival world:
+                // the player must get fully normal Survival gameplay while being calibrated.
+                world.setDifficulty(Difficulty.NORMAL);
+                world.setPVP(true);
+                world.setSpawnFlags(true, true);
+                world.setGameRule(org.bukkit.GameRule.DO_DAYLIGHT_CYCLE, true);
+                world.setGameRule(org.bukkit.GameRule.DO_WEATHER_CYCLE, true);
+                world.setGameRule(org.bukkit.GameRule.DO_MOB_SPAWNING, true);
 
                 // Cheap-server friendly: this world never needs to render/simulate far -
                 // sessions only ever need the small area right around their slot.

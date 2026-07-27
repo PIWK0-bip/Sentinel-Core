@@ -88,12 +88,14 @@ public final class AntiCheatCommand implements CommandExecutor, TabCompleter {
         }
         if (subcommand.equals("calibration") && arguments.length > 1 && arguments[1].equalsIgnoreCase("reset")) {
             this.plugin.getCalibrationService().reset(sender.getName());
-            sender.sendMessage(this.plugin.getConfigManager().prefix() + "§aAdaptive calibration reset to config.yml defaults.");
+            sender.sendMessage(this.plugin.getConfigManager().prefix()
+                    + this.plugin.getConfigManager().message("calibration-reset", "&aAdaptive calibration reset to config.yml defaults."));
             return true;
         }
 
         sender.sendMessage(this.plugin.getConfigManager().prefix()
-                + "§7Usage: §f/ac [profile|alerts|debug|reload|check|logs|bypass|language|calibration|calibrate]");
+                + this.plugin.getLanguageManager().message(sender, "commands.usage",
+                        "&7Usage: &f/ac [profile|alerts|debug|reload|check|logs|bypass|language|calibration|calibrate]"));
         return true;
     }
 
@@ -104,13 +106,16 @@ public final class AntiCheatCommand implements CommandExecutor, TabCompleter {
             return true;
         }
         if (arguments.length < 2) {
-            player.sendMessage(this.plugin.getConfigManager().prefix() + "§7Usage: §f/ac language <language>");
+            player.sendMessage(this.plugin.getConfigManager().prefix()
+                    + this.plugin.getLanguageManager().message(player, "commands.language-usage",
+                            "&7Usage: &f/ac language <language>"));
             return true;
         }
         if (!this.plugin.getLanguageManager().setLanguage(player.getUniqueId(), arguments[1])) {
             String available = String.join(", ", this.plugin.getLanguageManager().supportedLanguages().stream().sorted().toList());
             player.sendMessage(this.plugin.getConfigManager().prefix()
-                    + "§cUnsupported language. Available: §f" + available);
+                    + this.plugin.getLanguageManager().message(player, "errors.unsupported-language",
+                            "&cUnsupported language. Available: &f{available}", java.util.Map.of("available", available)));
             return true;
         }
         player.sendMessage(this.plugin.getConfigManager().prefix()

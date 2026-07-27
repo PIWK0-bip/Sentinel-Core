@@ -4,10 +4,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
-import org.bukkit.event.entity.EntityDamageByEntityEvent;
-import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
-import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerGameModeChangeEvent;
 import org.bukkit.event.player.PlayerToggleFlightEvent;
 
@@ -51,13 +48,10 @@ public final class QuarantineListener implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
-    public void onDropItem(PlayerDropItemEvent event) {
-        if (isQuarantined(event.getPlayer())) {
-            event.setCancelled(true);
-            violate(event.getPlayer(), "attempted to drop an item");
-        }
-    }
+    // NOTE: item-drop blocking was intentionally removed here so the player has a fully
+    // normal survival experience (can drop items) during calibration, per updated requirements.
+    // If you ever need to restore it, re-add a PlayerDropItemEvent handler cancelling the event
+    // for isQuarantined(event.getPlayer()) players.
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void onFlightToggle(PlayerToggleFlightEvent event) {
@@ -79,14 +73,11 @@ public final class QuarantineListener implements Listener {
         }
     }
 
-    /** Prevents the calibration subject from taking or dealing damage while quarantined - not part of the sample set. */
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
-    public void onDamage(EntityDamageEvent event) {
-        if (event.getEntity() instanceof Player player && isQuarantined(player)
-                && !(event instanceof EntityDamageByEntityEvent)) {
-            event.setCancelled(true);
-        }
-    }
+    // NOTE: environmental-damage blocking was intentionally removed here so the player takes
+    // normal fall/fire/drowning/etc. damage during calibration, per updated requirements.
+    // Combat damage (EntityDamageByEntityEvent) was never blocked by this listener to begin
+    // with - it was always excluded by the `!(event instanceof EntityDamageByEntityEvent)` check
+    // that used to guard this handler.
 
     private boolean isQuarantined(Player player) {
         return this.membership.isQuarantined(player.getUniqueId());

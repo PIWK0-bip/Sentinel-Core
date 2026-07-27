@@ -1,5 +1,20 @@
 config-version: 1
 
+settings:
+  # Global default language, used for console/log messages and for any
+  # player who hasn't run `/ac language <code>` themselves. Accepts either
+  # a short ISO code ('en', 'pl', 'de', ...) or a full locale bundle name
+  # ('en_US', 'pl_PL', 'de_DE', ...) - both are resolved the same way as
+  # the /ac language command argument.
+  language: "en"
+
+# Plain-text violation log, one line per flagged check, written under the
+# plugin's data folder (rotated daily: logs/violations-YYYY-MM-DD.log).
+# Handy for pasting/sharing evidence without copying console history.
+logging:
+  enabled: true
+  directory: "logs"
+
 general:
   # When true (default), SentinelCore never cancels movement/attacks or rubberbands
   # the player back for any check — it only records evidence and alerts staff.
@@ -9,8 +24,8 @@ general:
   exemption-duration-ms: 3000
   maximum-movement-sample-ms: 150
   maximum-movement-tick-multiplier: 3.0
-  action-confidence: 0.86
-  action-violations: 8.0
+  action-confidence: 0.95
+  action-violations: 15.0
   maximum-violations: 20.0
   maximum-buffer: 12.0
   confidence-gain-scale: 18.0
@@ -54,6 +69,8 @@ performance:
 checks:
   badpackets:
     enabled: true
+  blink:
+    enabled: true
   timer:
     enabled: true
   movement:
@@ -72,12 +89,17 @@ checks:
     velocity-boost-multiplier: 1.3
     cancel-confidence: 0.92
     cancel-violations: 5.0
-    alert-confidence: 0.96
+    alert-confidence: 0.98
     alert-violations: 9.0
     min-consecutive-flags: 3
     consecutive-window-ms: 1000
     rubberband-cooldown-ms: 1500
     environment-exemption-ms: 750
+    # A single-tick ping increase at or above this is treated as a connection stall/
+    # timeout symptom (not ordinary jitter) and grants ping-spike-exemption-ms of
+    # blanket exemption so the resulting queued-packet burst isn't scored as speed/fly.
+    ping-spike-delta-ms: 250
+    ping-spike-exemption-ms: 2000
     # Minimum permitted travel-ratio while on/near a climbable block (ladder,
     # vine, scaffolding, etc.) — covers the bursty pop-off/reversal motion at
     # the top and bottom of a climb that the steady-state climb speed doesn't.
@@ -89,8 +111,53 @@ checks:
     enabled: true
     maximum-ascent-per-tick: 0.62
     evidence-scale: 2.5
+
+  # Flight: Hover + MotionY-curve detection. Ground-truth (onGround vs. physical
+  # AABB contact) is a separate check - see checks.ground-spoof below.
   flight:
     enabled: true
+    # Consecutive near-zero-delta-Y airborne ticks before the hover vector fires.
+    hover-ticks: 5
+    # |deltaY| at or below this counts as "not moving" for hover purposes.
+    hover-threshold: 0.005
+    hover-evidence-scale: 2.0
+    # Allowable deviation between observed deltaY and the vanilla projection
+    # vY(t) = (vY(t-1) - 0.08) * 0.98.
+    motion-tolerance: 0.03
+    # Consecutive mismatched ticks required before the motionY vector fires -
+    # absorbs a one-tick lag/rubberband spike instead of reacting to it directly.
+    motion-minimum-samples: 2
+    motion-evidence-scale: 2.0
+    cancel-confidence: 0.86
+    # VL threshold past which a position correction (revert to the player's last
+    # safe ground location) is applied instead of just recording evidence.
+    correction-violations: 5.0
+    alert-confidence: 0.95
+    alert-violations: 8.0
+    min-consecutive-flags: 2
+    # Vertical Impulse Budget & Grace Periods (Rule 3): temporarily suspends strict
+    # vY/ground scoring after events that legitimately disrupt vanilla vertical physics.
+    grace:
+      # Knockback/explosion: grace scales with the server-issued velocity magnitude.
+      knockback-ms-per-velocity-unit: 400
+      knockback-minimum-ms: 200
+      knockback-maximum-ms: 2000
+      # Slime Block / Bed bounce.
+      bounce-ms: 600
+      # Vehicle exit (boat/horse/minecart) - "10 ticks of leniency" per spec (~500ms).
+      vehicle-exit-ms: 500
+
+  # Ground Spoof: flags onGround=true reported by the client while the server's own
+  # AABB collision probe finds air underneath.
+  ground-spoof:
+    enabled: true
+    evidence-scale: 3.0
+    cancel-confidence: 0.86
+    cancel-violations: 5.0
+    alert-confidence: 0.86
+    alert-violations: 8.0
+    min-consecutive-flags: 1
+
   step:
     enabled: true
     maximum-height: 0.65
@@ -111,11 +178,16 @@ checks:
     long-term-evidence-scale: 0.8
   reach:
     enabled: true
-    base-reach: 3.05
+    base-reach: 3.0
+    hard-cap: 3.15
     latency-compensation-per-ms: 0.0025
     maximum-compensated-ping-ms: 300
     evidence-scale: 2.0
     baseline-admission-margin: 0.0
+  block-reach:
+    enabled: true
+    base-reach: 4.5
+    evidence-scale: 2.0
   rotation:
     enabled: true
     minimum-samples: 40
@@ -223,16 +295,21 @@ calibration:
 # calibration pipeline (Requirements 1-6). Distinct from the "calibration:"
 # block above, which is the always-on population baseline recalibrator.
 active-calibration:
+  # Duration of a single player's active calibration session (started via
+  # /ac calibrate), in ticks (20 ticks = 1 second). Default 72000 = 1 hour.
+  # NOTE: this is a different setting from calibration.interval-ticks below,
+  # which only controls the background population-baseline recalibration cycle.
+  session-duration-ticks: 72000
   ai:
     # Disabled by default: calibration runs fully and correctly with no AI scoring
     # at all if this stays false or no api-key is set.
-    enabled: false
+    enabled: true
     api-key: ''
     endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent'
   database:
     # Disabled by default: falls back to local JSON caching under
     # plugins/SentinelCore/calibrations/db-fallback/ until enabled.
-    enabled: false
+    enabled: true
     host: localhost
     port: 3306
     name: sentinelcore
@@ -256,6 +333,7 @@ calibration-results: {}
 
 messages:
   prefix: '&8[&bSentinel&3Core&8] &7'
+  calibration-reset: '&aAdaptive calibration reset to config.yml defaults.'
   no-permission: '&cYou do not have permission to do that.'
   players-only: '&cOnly players can use this command.'
   player-not-found: '&cThat player is not online.'

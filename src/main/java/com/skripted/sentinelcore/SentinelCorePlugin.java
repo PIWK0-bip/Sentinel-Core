@@ -12,6 +12,7 @@ import com.skripted.sentinelcore.check.impl.BadPacketCheck;
 import com.skripted.sentinelcore.check.impl.ClickPatternCheck;
 import com.skripted.sentinelcore.check.impl.FallCheck;
 import com.skripted.sentinelcore.check.impl.FlightCheck;
+import com.skripted.sentinelcore.check.impl.GroundSpoofCheck;
 import com.skripted.sentinelcore.check.impl.JesusCheck;
 import com.skripted.sentinelcore.check.impl.KnockbackCheck;
 import com.skripted.sentinelcore.check.impl.MovementEnvelopeCheck;
@@ -60,6 +61,7 @@ public final class SentinelCorePlugin extends JavaPlugin {
     private KnockbackTracker knockbackTracker;
     private KnockbackSyncService knockbackSyncService;
     private ClientBrandTracker clientBrandTracker;
+    private com.skripted.sentinelcore.logging.ViolationFileLogger violationFileLogger;
     private BukkitTask maintenanceTask;
     private BukkitTask calibrationTask;
 
@@ -82,7 +84,7 @@ public final class SentinelCorePlugin extends JavaPlugin {
         this.configManager.reload();
 
         this.profileManager = new ProfileManager();
-        this.languageManager = new LanguageManager(this);
+        this.languageManager = new LanguageManager(this, this.configManager);
         this.languageManager.load();
         this.alertService = new AlertService(this, this.configManager, this.profileManager);
         this.punishmentService = new PunishmentService(this, this.configManager, this.alertService);
@@ -92,12 +94,14 @@ public final class SentinelCorePlugin extends JavaPlugin {
         this.performanceProfile = new PerformanceProfile(this, this.configManager);
         this.knockbackTracker = new KnockbackTracker(this.configManager, this.profileManager);
         this.knockbackSyncService = new KnockbackSyncService(this, this.knockbackTracker);
+        this.violationFileLogger = new com.skripted.sentinelcore.logging.ViolationFileLogger(this, this.configManager);
         this.checkRegistry = new CheckRegistry(
                 this.configManager,
                 this.profileManager,
                 this.punishmentService,
                 this.performanceProfile,
-                new CheckProfiler()
+                new CheckProfiler(),
+                this.violationFileLogger
         );
         registerChecks();
         this.checkRegistry.enable();
@@ -153,6 +157,9 @@ public final class SentinelCorePlugin extends JavaPlugin {
         if (this.languageManager != null) {
             this.languageManager.clear();
         }
+        if (this.violationFileLogger != null) {
+            this.violationFileLogger.shutdown();
+        }
     }
 
     public void reloadSentinel() {
@@ -160,6 +167,9 @@ public final class SentinelCorePlugin extends JavaPlugin {
         this.languageManager.reload();
         this.performanceProfile.reload();
         this.checkRegistry.reload();
+        if (this.violationFileLogger != null) {
+            this.violationFileLogger.reloadConfig();
+        }
         scheduleTasks();
     }
 
@@ -167,9 +177,11 @@ public final class SentinelCorePlugin extends JavaPlugin {
         this.checkRegistry.register(new BadPacketCheck(this.configManager));
         this.checkRegistry.register(new TimerCheck(this.configManager));
         this.checkRegistry.register(new ReachValidationCheck(this.configManager));
+        this.checkRegistry.register(new com.skripted.sentinelcore.check.impl.BlockReachCheck(this.configManager));
         this.checkRegistry.register(new RotationAimCheck(this.configManager, this.calibrationService));
         this.checkRegistry.register(new VerticalMotionCheck(this.configManager));
         this.checkRegistry.register(new FlightCheck(this.configManager));
+        this.checkRegistry.register(new GroundSpoofCheck(this.configManager));
         this.checkRegistry.register(new ClickPatternCheck(this.configManager, this.calibrationService));
         this.checkRegistry.register(new MovementEnvelopeCheck(this.configManager));
         this.checkRegistry.register(new StepCheck(this.configManager));
@@ -177,6 +189,7 @@ public final class SentinelCorePlugin extends JavaPlugin {
         this.checkRegistry.register(new JesusCheck(this.configManager));
         this.checkRegistry.register(new FallCheck(this.configManager));
         this.checkRegistry.register(new KnockbackCheck(this.configManager));
+        this.checkRegistry.register(new com.skripted.sentinelcore.check.impl.BlinkCheck(this.configManager));
     }
 
     private void scheduleTasks() {

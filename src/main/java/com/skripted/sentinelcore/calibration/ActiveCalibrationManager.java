@@ -55,8 +55,9 @@ import java.util.logging.Logger;
  */
 public final class ActiveCalibrationManager implements QuarantineListener.CalibrationMembership {
 
-    private static final int MAX_CALIBRATION_TICKS = 72_000;        // 1 hour, per Requirement 4/5
-    private static final long CALIBRATION_DURATION_MILLIS = MAX_CALIBRATION_TICKS * 50L; // 1 hour, same ceiling in wall-clock time
+    // Duration is now read from config.yml (active-calibration.session-duration-ticks)
+    // in the constructor below - see maxCalibrationTicks/calibrationDurationMillis.
+    // Previously hardcoded to 72_000 (1 hour) and NOT actually driven by any config value.
     private static final int CHECK_INTERVAL_TICKS = 40;             // normal completion-checker cadence
     private static final int CHUNK_WAIT_TIGHT_INTERVAL_TICKS = 15;  // "scale down to 15 ticks" while waiting on chunks
     private static final long INIT_FREEZE_MILLIS = 60_000L;         // strict 1-minute init phase
@@ -74,6 +75,10 @@ public final class ActiveCalibrationManager implements QuarantineListener.Calibr
     private final AIHttpClient aiHttpClient;
     private final CalibrationDatabaseManager databaseManager;
     private final QuarantineListener quarantineListener;
+
+    /** Read once from config.yml at startup; see {@code active-calibration.session-duration-ticks}. */
+    private final int maxCalibrationTicks;
+    private final long calibrationDurationMillis;
 
     private final Map<UUID, CalibrationSession> activeSessions = new ConcurrentHashMap<>();
     private final Map<UUID, CalibrationRuntime> runtimes = new ConcurrentHashMap<>();
@@ -97,6 +102,9 @@ public final class ActiveCalibrationManager implements QuarantineListener.Calibr
 
         this.quarantineListener = new QuarantineListener(this, this::onQuarantineViolation);
         Bukkit.getPluginManager().registerEvents(this.quarantineListener, plugin);
+
+        this.maxCalibrationTicks = plugin.getConfigManager().activeCalibrationSessionDurationTicks();
+        this.calibrationDurationMillis = this.maxCalibrationTicks * 50L;
 
         startCompletionChecker();
         startTelemetryPump();
@@ -325,7 +333,7 @@ public final class ActiveCalibrationManager implements QuarantineListener.Calibr
                     return;
                 }
                 player.teleport(spawnLocation);
-                setGameModeInternally(player, GameMode.ADVENTURE);
+                setGameModeInternally(player, GameMode.SURVIVAL);
                 freeze(player);
                 this.hotbarUI.start(player);
                 telemetry("§f" + player.getName() + " §7teleported to calibration world, freeze phase started");
@@ -410,7 +418,7 @@ public final class ActiveCalibrationManager implements QuarantineListener.Calibr
 
     private void showBossBarToServer(UUID playerId, String targetName) {
         BossBar bar = BossBar.bossBar(
-                bossBarTitle(targetName, CALIBRATION_DURATION_MILLIS),
+                bossBarTitle(targetName, this.calibrationDurationMillis),
                 1.0f,
                 BossBar.Color.YELLOW,
                 BossBar.Overlay.NOTCHED_10);
@@ -429,8 +437,8 @@ public final class ActiveCalibrationManager implements QuarantineListener.Calibr
             }
             BossBar bar = entry.getValue();
             long elapsed = System.currentTimeMillis() - runtime.startedAtMillis;
-            long remaining = Math.max(0L, CALIBRATION_DURATION_MILLIS - elapsed);
-            float progress = (float) Math.max(0.0D, Math.min(1.0D, remaining / (double) CALIBRATION_DURATION_MILLIS));
+            long remaining = Math.max(0L, this.calibrationDurationMillis - elapsed);
+            float progress = (float) Math.max(0.0D, Math.min(1.0D, remaining / (double) this.calibrationDurationMillis));
 
             Player target = Bukkit.getPlayer(entry.getKey());
             String name = target != null ? target.getName() : "player";
@@ -664,7 +672,7 @@ public final class ActiveCalibrationManager implements QuarantineListener.Calibr
                     }
 
                     int age = this.ageTicks.merge(id, CHECK_INTERVAL_TICKS, Integer::sum);
-                    if (age >= MAX_CALIBRATION_TICKS) {
+                    if (age >= ActiveCalibrationManager.this.maxCalibrationTicks) {
                         finalizeCalibration(id);
                         this.ageTicks.remove(id);
                         continue;
